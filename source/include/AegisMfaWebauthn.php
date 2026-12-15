@@ -21,7 +21,6 @@ function aegis_webauthn_b64url_decode(string $s) {
     return $out === false ? null : $out;
 }
 
-// CBOR (RFC 8949), definite-length items only - anything indefinite-length is refused, not half-handled
 function aegis_cbor_slice(string $d, int &$off, int $n): string {
     if ($n < 0 || $off + $n > strlen($d)) throw new AegisWebauthnError('cbor: truncated');
     $s = substr($d, $off, $n);
@@ -47,8 +46,6 @@ function aegis_cbor_read_arg(string $d, int &$off, int $info): int {
     throw new AegisWebauthnError('cbor: unsupported/indefinite length');
 }
 
-// returns int, string (byte or text string, indistinguishable once decoded), bool, null,
-// a list (CBOR array) or an assoc array keyed by int/string (CBOR map)
 function aegis_cbor_decode_item(string $d, int &$off, int $depth = 0) {
     if ($depth > 16) throw new AegisWebauthnError('cbor: too deeply nested');
     if ($off >= strlen($d)) throw new AegisWebauthnError('cbor: truncated');
@@ -91,7 +88,6 @@ function aegis_cbor_decode_item(string $d, int &$off, int $depth = 0) {
     }
 }
 
-// decodes exactly one item starting at offset 0 and requires the whole buffer consumed
 function aegis_cbor_decode(string $d) {
     $off = 0;
     $v = aegis_cbor_decode_item($d, $off);
@@ -99,19 +95,17 @@ function aegis_cbor_decode(string $d) {
     return $v;
 }
 
-// returns ['x' => raw 32 bytes, 'y' => raw 32 bytes] or null if this key is not EC2/P-256/ES256
 function aegis_webauthn_cose_ec2_es256(array $cose): ?array {
-    $kty = $cose[1] ?? null;   // 1 = kty
-    $alg = $cose[3] ?? null;   // 3 = alg
-    $crv = $cose[-1] ?? null;  // -1 = crv
-    $x   = $cose[-2] ?? null;  // -2 = x
-    $y   = $cose[-3] ?? null;  // -3 = y
-    if ($kty !== 2 || $alg !== -7 || $crv !== 1) return null; // EC2, ES256, P-256 only
+    $kty = $cose[1] ?? null;
+    $alg = $cose[3] ?? null;
+    $crv = $cose[-1] ?? null;
+    $x   = $cose[-2] ?? null;
+    $y   = $cose[-3] ?? null;
+    if ($kty !== 2 || $alg !== -7 || $crv !== 1) return null;
     if (!is_string($x) || !is_string($y) || strlen($x) !== 32 || strlen($y) !== 32) return null;
     return ['x' => $x, 'y' => $y];
 }
 
-// minimal DER, just enough to wrap a raw P-256 point as an SPKI openssl_pkey_get_public() accepts
 function aegis_der_len(int $n): string {
     if ($n < 0x80) return chr($n);
     $bytes = '';
@@ -124,11 +118,11 @@ function aegis_der_tlv(int $tag, string $content): string {
 }
 
 function aegis_webauthn_p256_spki_der(string $x32, string $y32): string {
-    $oidEcPublicKey = "\x2a\x86\x48\xce\x3d\x02\x01";       // 1.2.840.10045.2.1 (id-ecPublicKey)
-    $oidPrime256v1  = "\x2a\x86\x48\xce\x3d\x03\x01\x07";   // 1.2.840.10045.3.1.7 (prime256v1)
+    $oidEcPublicKey = "\x2a\x86\x48\xce\x3d\x02\x01";
+    $oidPrime256v1  = "\x2a\x86\x48\xce\x3d\x03\x01\x07";
     $algId = aegis_der_tlv(0x30, aegis_der_tlv(0x06, $oidEcPublicKey) . aegis_der_tlv(0x06, $oidPrime256v1));
-    $point = "\x04" . $x32 . $y32; // uncompressed EC point
-    $bitString = aegis_der_tlv(0x03, "\x00" . $point); // 0x00 = zero unused bits
+    $point = "\x04" . $x32 . $y32;
+    $bitString = aegis_der_tlv(0x03, "\x00" . $point);
     return aegis_der_tlv(0x30, $algId . $bitString);
 }
 
@@ -137,7 +131,6 @@ function aegis_webauthn_es256_pem_from_xy(string $x32, string $y32): string {
     return "-----BEGIN PUBLIC KEY-----\n" . chunk_split(base64_encode($der), 64, "\n") . "-----END PUBLIC KEY-----\n";
 }
 
-// $derSignature is the raw DER-encoded ECDSA signature WebAuthn already produces, no re-encoding needed
 function aegis_webauthn_es256_verify(string $signedData, string $derSignature, string $x32, string $y32): bool {
     if (strlen($x32) !== 32 || strlen($y32) !== 32) return false;
     $pub = @openssl_pkey_get_public(aegis_webauthn_es256_pem_from_xy($x32, $y32));
@@ -145,7 +138,6 @@ function aegis_webauthn_es256_verify(string $signedData, string $derSignature, s
     return @openssl_verify($signedData, $derSignature, $pub, OPENSSL_ALGO_SHA256) === 1;
 }
 
-// authenticatorData (WebAuthn L2 §6.1) parsing
 function aegis_webauthn_parse_auth_data(string $authData): array {
     if (strlen($authData) < 37) throw new AegisWebauthnError('authData: too short');
     $off = 0;
@@ -154,9 +146,9 @@ function aegis_webauthn_parse_auth_data(string $authData): array {
     $scBytes = substr($authData, $off, 4); $off += 4;
     $signCount = (ord($scBytes[0]) << 24) | (ord($scBytes[1]) << 16) | (ord($scBytes[2]) << 8) | ord($scBytes[3]);
 
-    $up = (bool)($flags & 0x01); // user present
-    $uv = (bool)($flags & 0x04); // user verified
-    $at = (bool)($flags & 0x40); // attested credential data included
+    $up = (bool)($flags & 0x01);
+    $uv = (bool)($flags & 0x04);
+    $at = (bool)($flags & 0x40);
 
     $aaguid = null; $credId = null; $coseKey = null;
     if ($at) {
@@ -167,7 +159,6 @@ function aegis_webauthn_parse_auth_data(string $authData): array {
         $credId = substr($authData, $off, $credIdLen); $off += $credIdLen;
         $coseKey = aegis_cbor_decode_item($authData, $off);
         if (!is_array($coseKey)) throw new AegisWebauthnError('authData: bad COSE key');
-        // any extension data (ED flag) follows and is intentionally left unparsed, we don't use extensions
     }
 
     return [
@@ -192,7 +183,6 @@ function aegis_webauthn_check_client_data(array $cd, string $expectedType, strin
     if (!hash_equals($expectedOrigin, $cd['origin'])) throw new AegisWebauthnError('clientData: origin mismatch');
 }
 
-// same session-namespace pattern as aegis_mfa_csrf_token(), bound to a user+purpose so a login challenge can't be replayed as a registration challenge
 function aegis_webauthn_new_challenge(string $user, string $purpose): string {
     aegis_mfa_session_ensure();
     $b64 = aegis_webauthn_b64url_encode(random_bytes(32));
@@ -202,7 +192,6 @@ function aegis_webauthn_new_challenge(string $user, string $purpose): string {
     return $b64;
 }
 
-// one-shot: consumed whether or not it ends up matching, so a stale tab can never retry silently
 function aegis_webauthn_take_challenge(string $user, string $purpose, int $ttl = 300, ?int $now = null): ?string {
     $c = $_SESSION['aegis_mfa_webauthn_challenge'] ?? null;
     unset($_SESSION['aegis_mfa_webauthn_challenge']);
@@ -213,9 +202,6 @@ function aegis_webauthn_take_challenge(string $user, string $purpose, int $ttl =
     return is_string($ch) ? $ch : null;
 }
 
-// attestation itself is never verified (no trust-anchor chains), only authData - trust here is the
-// browser's own WebAuthn UI and the user's gesture, which is how most self-hosted RPs operate
-// $cred is the JSON-decoded PublicKeyCredential from navigator.credentials.create()
 function aegis_webauthn_verify_registration(array $cred, string $expectedChallengeB64Url, string $expectedOrigin, string $rpId): array {
     try {
         $clientDataB64 = $cred['response']['clientDataJSON'] ?? null;
@@ -258,8 +244,6 @@ function aegis_webauthn_verify_registration(array $cred, string $expectedChallen
     }
 }
 
-// $stored is the previously-registered passkey record this credential id resolved to
-// (['public_key' => ['x'=>base64,'y'=>base64], 'sign_count' => int, ...])
 function aegis_webauthn_verify_assertion(array $cred, array $stored, string $expectedChallengeB64Url, string $expectedOrigin, string $rpId): array {
     try {
         $clientDataB64 = $cred['response']['clientDataJSON'] ?? null;
@@ -296,8 +280,6 @@ function aegis_webauthn_verify_assertion(array $cred, array $stored, string $exp
             return ['ok' => false, 'reason' => 'bad_signature'];
         }
 
-        // a strictly increasing counter is required once either side has ever reported non-zero;
-        // an authenticator that never uses one (many platform authenticators) reports 0 forever
         $storedCount = (int)($stored['sign_count'] ?? 0);
         $newCount = (int)$authData['sign_count'];
         if (($storedCount > 0 || $newCount > 0) && $newCount <= $storedCount) {
@@ -310,7 +292,6 @@ function aegis_webauthn_verify_assertion(array $cred, array $stored, string $exp
     }
 }
 
-// option builders and passkey lookups, shared by the wizard, Settings "add a passkey", and login
 function aegis_mfa_webauthn_passkeys(string $user): array {
     $sec = aegis_mfa_read_json(aegis_mfa_flash() . '/secrets.json');
     $pk = $sec['users'][$user]['passkeys'] ?? [];
@@ -324,8 +305,6 @@ function aegis_mfa_webauthn_find_passkey(string $user, string $credentialIdB64Ur
     return null;
 }
 
-// creation options for navigator.credentials.create(). id/challenge/user.id are base64url
-// text here, the client JS decodes them to BufferSource before the actual browser call
 function aegis_mfa_webauthn_creation_options(string $user, string $displayName): array {
     aegis_mfa_session_ensure();
     $exclude = [];
@@ -335,10 +314,8 @@ function aegis_mfa_webauthn_creation_options(string $user, string $displayName):
     return [
         'challenge'              => aegis_webauthn_new_challenge($user, 'register'),
         'rp'                     => ['id' => aegis_mfa_webauthn_rp_id(), 'name' => 'Aegis MFA'],
-        // a fresh random handle per ceremony is fine: we never rely on discoverable/usernameless
-        // credentials, every login passes an explicit allowCredentials list we already stored
         'user'                   => ['id' => aegis_webauthn_b64url_encode(random_bytes(16)), 'name' => $user, 'displayName' => $displayName],
-        'pubKeyCredParams'       => [['type' => 'public-key', 'alg' => -7]], // ES256 only
+        'pubKeyCredParams'       => [['type' => 'public-key', 'alg' => -7]],
         'excludeCredentials'     => $exclude,
         'authenticatorSelection' => ['userVerification' => 'preferred'],
         'timeout'                => 60000,
@@ -346,7 +323,6 @@ function aegis_mfa_webauthn_creation_options(string $user, string $displayName):
     ];
 }
 
-// request options for navigator.credentials.get()
 function aegis_mfa_webauthn_request_options(string $user): array {
     aegis_mfa_session_ensure();
     $allow = [];
@@ -362,7 +338,6 @@ function aegis_mfa_webauthn_request_options(string $user): array {
     ];
 }
 
-// persists the post-verification state of a successful assertion: new sign count and last-used time
 function aegis_mfa_webauthn_record_use(string $user, string $credentialIdB64Url, int $newCount, ?int $now = null): bool {
     $wrote = false;
     aegis_mfa_update_json(aegis_mfa_flash() . '/secrets.json',

@@ -9,52 +9,80 @@ require_once __DIR__ . '/AegisMfaTotp.php';
 require_once __DIR__ . '/AegisMfaHelpers.php';
 require_once __DIR__ . '/AegisMfaWebauthn.php';
 
-// the gate the patched Unraid files call, true = let through. every error path returns true, never lock anyone out over our bug
 function aegis_mfa_passed(): bool {
     try {
-
-        if (!aegis_mfa_enabled()) return true;
 
         $user = aegis_mfa_current_user();
         if ($user === '') return true;
 
-        $status = aegis_mfa_user_status($user);
-        if ($status === 'none') return true;
-
-        if (aegis_mfa_ip_trusted(aegis_mfa_client_ip())) return true;
-
-        if (aegis_mfa_session_verified()) return true;
+        $state = aegis_mfa_hold_sync($user);
+        if ($state === 'open') return true;
 
         if (aegis_mfa_request_is_setup() || aegis_mfa_request_is_webauthn_endpoint()) return true;
 
+        if ($state === 'due') return false;
+
         $amfaPrompt = aegis_mfa_request_is_navigation()
             || (($_SERVER['REQUEST_METHOD'] ?? '') === 'POST' && isset($_POST['aegis_mfa_code']));
-        if (!aegis_mfa_enforcing()) {
-            return aegis_mfa_session_nudged() || !$amfaPrompt;
-        }
-
-        if ($status === 'pending') {
-            return aegis_mfa_session_nudged() || !$amfaPrompt;
-        }
-
-        return false;
+        return aegis_mfa_session_nudged() || !$amfaPrompt;
 
     } catch (\Throwable $e) {
 
         @error_log('aegis-mfa gate: ' . $e->getMessage());
+        try { aegis_mfa_hold_release(); } catch (\Throwable $e2) {}
         return true;
     }
 }
 
-// the wizard must stay reachable or locked users loop between /login and the challenge forever
+function aegis_mfa_factor_state(string $user): string {
+    if (!aegis_mfa_enabled()) return 'open';
+
+    $status = aegis_mfa_user_status($user);
+    if ($status === 'none') return 'open';
+
+    if (aegis_mfa_ip_trusted(aegis_mfa_client_ip())) return 'open';
+
+    if (aegis_mfa_session_verified()) return 'open';
+
+    return (!aegis_mfa_enforcing() || $status === 'pending') ? 'soft' : 'due';
+}
+
+function aegis_mfa_hold_sync(string $user): string {
+    if (aegis_mfa_session_verified()) {
+        aegis_mfa_hold_release();
+        return 'open';
+    }
+    $state = aegis_mfa_factor_state($user);
+    $ip = aegis_mfa_client_ip();
+    if ($state === 'open' && aegis_mfa_ip_trusted($ip)) {
+        $_SESSION[aegis_mfa_trust_key()] = $ip;
+    } else {
+        unset($_SESSION[aegis_mfa_trust_key()]);
+    }
+    if ($state === 'due' && aegis_mfa_hold_ready()) {
+        aegis_mfa_hold_apply($user);
+    } else {
+        aegis_mfa_hold_release();
+    }
+    return $state;
+}
+
+function aegis_mfa_hold_session(): void {
+    try {
+        $user = aegis_mfa_current_user();
+        if ($user !== '') aegis_mfa_hold_sync($user);
+    } catch (\Throwable $e) {
+        @error_log('aegis-mfa hold: ' . $e->getMessage());
+        try { aegis_mfa_hold_release(); } catch (\Throwable $e2) {}
+    }
+}
+
 function aegis_mfa_request_is_setup(): bool {
     $uri = $_SERVER['REQUEST_URI'] ?? '';
     if (!is_string($uri) || $uri === '') return false;
     return parse_url($uri, PHP_URL_PATH) === '/plugins/aegis.mfa/include/setup.php';
 }
 
-// same exemption as setup.php, same reason: enroll.* is part of the wizard, login.* IS the 2FA check for a session that hasn't passed it yet
-// each endpoint still enforces its own fine-grained auth, so exempting the coarse outer gate here does not weaken anything
 function aegis_mfa_request_is_webauthn_endpoint(): bool {
     $uri = $_SERVER['REQUEST_URI'] ?? '';
     if (!is_string($uri) || $uri === '') return false;
@@ -66,15 +94,14 @@ function aegis_mfa_request_is_webauthn_endpoint(): bool {
     ], true);
 }
 
-// deliberately not exempt: it carries the Disable button, and recovery never needs the webGUI
-// verifier is fail-safe, unlike the gate: any error denies. lockout is checked before any crypto so a flood cannot use us as a CPU oracle
 function aegis_mfa_verify_submission(string $user, string $code, ?int $now = null): array {
     $now = $now ?? time();
     try {
         $ip = aegis_mfa_client_ip();
 
-        if (aegis_mfa_is_locked($ip, $now)) {
-            return ['ok' => false, 'locked' => true, 'retry_after' => aegis_mfa_lock_remaining($ip, $now)];
+        $wait = aegis_mfa_lock_remaining($ip, $now, $user);
+        if ($wait > 0) {
+            return ['ok' => false, 'locked' => true, 'retry_after' => $wait];
         }
 
         $code = preg_replace('/\s+/', '', $code);
@@ -100,7 +127,6 @@ function aegis_mfa_verify_submission(string $user, string $code, ?int $now = nul
             aegis_mfa_clear_failures($ip);
             aegis_mfa_mark_verified($user);
 
-            // which credential was used belongs in the log: a backup code is a recovery event
             $detail = $method === 'backup code'
                 ? 'backup code, ' . aegis_mfa_backup_codes_remaining($user) . ' left'
                 : $method;
@@ -108,10 +134,14 @@ function aegis_mfa_verify_submission(string $user, string $code, ?int $now = nul
             return ['ok' => true, 'method' => $method];
         }
 
-        $remaining = aegis_mfa_record_failure($ip, $user, $now);
+        $remaining = aegis_mfa_record_failure($ip, $user, $now, true);
         @syslog(LOG_WARNING, "aegis-mfa: 2FA failure for $user from $ip ($method)");
         if ($remaining <= 0) {
-            return ['ok' => false, 'locked' => true, 'retry_after' => aegis_mfa_lock_remaining($ip, $now)];
+            if (aegis_mfa_lock_remaining('', $now, $user) > 0) {
+                @syslog(LOG_WARNING, "aegis-mfa: codes for $user are locked, too many failed codes from all addresses together");
+                aegis_mfa_account_lock_alert($user);
+            }
+            return ['ok' => false, 'locked' => true, 'retry_after' => aegis_mfa_lock_remaining($ip, $now, $user)];
         }
         return ['ok' => false, 'remaining' => $remaining];
 
@@ -122,7 +152,6 @@ function aegis_mfa_verify_submission(string $user, string $code, ?int $now = nul
     }
 }
 
-// mirrors aegis_mfa_verify_submission(): lockout checked before any crypto, any error denies, same IP lockout counters as a bad code
 function aegis_mfa_verify_passkey_assertion(string $user, array $credentialResponse, ?int $now = null): array {
     $now = $now ?? time();
     try {
@@ -132,7 +161,6 @@ function aegis_mfa_verify_passkey_assertion(string $user, array $credentialRespo
             return ['ok' => false, 'locked' => true, 'retry_after' => aegis_mfa_lock_remaining($ip, $now)];
         }
 
-        // one-shot, consumed regardless of outcome: a probing/malformed request must not leave a reusable challenge behind
         $challenge = aegis_webauthn_take_challenge($user, 'login', 300, $now);
         $credId = $credentialResponse['id'] ?? null;
         $stored = is_string($credId) ? aegis_mfa_webauthn_find_passkey($user, $credId) : null;
@@ -169,14 +197,12 @@ function aegis_mfa_verify_passkey_assertion(string $user, array $credentialRespo
     }
 }
 
-function aegis_mfa_lock_remaining(string $ip, ?int $now = null): int {
-    $d = aegis_mfa_read_json(aegis_mfa_lockout_path());
-    $until = (int)($d['failures'][$ip]['locked_until'] ?? 0);
-    return max(0, $until - ($now ?? time()));
-}
-
 function aegis_mfa_looks_like_backup_code(string $code): bool {
     return (bool)preg_match('/^[0-9a-f]{5}-?[0-9a-f]{5}$/i', $code);
+}
+
+function aegis_mfa_backup_code_norm(string $code): string {
+    return strtolower((string)preg_replace('/[\s-]+/', '', $code));
 }
 
 function aegis_mfa_generate_backup_codes(int $n = 10): array {
@@ -190,9 +216,8 @@ function aegis_mfa_generate_backup_codes(int $n = 10): array {
     return [$plain, $hashed];
 }
 
-// single use, the matched hash is removed on success
 function aegis_mfa_consume_backup_code(string $user, string $code): bool {
-    $norm = strtolower(str_replace('-', '', $code));
+    $norm = aegis_mfa_backup_code_norm($code);
     if (!preg_match('/^[0-9a-f]{10}$/', $norm)) return false;
 
     $matchedIndex = -1;

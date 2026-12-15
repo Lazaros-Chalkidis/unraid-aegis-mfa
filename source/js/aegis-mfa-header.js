@@ -4,7 +4,6 @@
    License: GPLv3
    ========================================================================= */
 
-// navbar button click handler, opens the settings page
 function AegisMfaIcon(){
     location.href = '/Settings/AegisMfa';
 }
@@ -12,9 +11,14 @@ function AegisMfaIcon(){
 (function(){
     "use strict";
 
+    var tries = 0;
+
     function setup(){
         var navItem = document.querySelector('.nav-item.AegisMfaIcon');
-        if(!navItem){ setTimeout(setup, 500); return; }  // nav item not in the dom yet, retry shortly
+        if(!navItem){
+            if(++tries < 20) setTimeout(setup, 500);
+            return;
+        }
 
         var link = navItem.querySelector('a');
         if(!link) return;
@@ -27,7 +31,6 @@ function AegisMfaIcon(){
             svg.setAttribute('viewBox','-20 -20 425 461');
             svg.setAttribute('class','system');
 
-            // the keyhole shield as line art, thin shell with a filled keyhole
             var g = document.createElementNS('http://www.w3.org/2000/svg','g');
             g.setAttribute('transform','translate(0,421) scale(0.1,-0.1)');
             var shell = document.createElementNS('http://www.w3.org/2000/svg','path');
@@ -43,7 +46,7 @@ function AegisMfaIcon(){
             svg.appendChild(g);
             img.parentNode.replaceChild(svg, img);
 
-            var iconColor = getComputedStyle(link).color || '#ccc';  // shell takes the stroke, hole takes the fill
+            var iconColor = getComputedStyle(link).color || '#ccc';
             svg.setAttribute('stroke', iconColor);
             svg.setAttribute('fill', iconColor);
         }

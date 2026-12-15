@@ -5,7 +5,6 @@
    License: GPLv3
    ========================================================================= */
 
-// RFC 4648 base32, tolerant of spaces, lowercase and padding for manual entry
 function aegis_totp_b32decode(string $b32) {
     static $map = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
     $b32 = strtoupper(str_replace(' ', '', rtrim($b32, '=')));
@@ -41,7 +40,6 @@ function aegis_totp_b32encode(string $raw): string {
     return $out;
 }
 
-// RFC 4226 HOTP, the counter is the TOTP timestep
 function aegis_totp_hotp(string $secret_raw, int $counter, int $digits = 6): string {
     $hash = hash_hmac('sha1', pack('J', $counter), $secret_raw, true);
     $off  = ord($hash[strlen($hash) - 1]) & 0x0f;
@@ -52,7 +50,6 @@ function aegis_totp_hotp(string $secret_raw, int $counter, int $digits = 6): str
     return str_pad((string)($val % (10 ** $digits)), $digits, '0', STR_PAD_LEFT);
 }
 
-// returns the matched step so the caller can reject replays. compare with === false, step 0 is valid
 function aegis_totp_verify_step(string $b32secret, string $code, int $window = 1, int $period = 30, ?int $now = null) {
     $code = preg_replace('/\D/', '', $code);
     if (strlen($code) !== 6) return false;
@@ -73,7 +70,6 @@ function aegis_totp_verify(string $b32secret, string $code, int $window = 1, int
     return aegis_totp_verify_step($b32secret, $code, $window, $period, $now) !== false;
 }
 
-// 32 base32 chars = 160 bits, the SHA1 size RFC 4226 recommends
 function aegis_totp_generate_secret(int $length = 32): string {
     static $map = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
     $bytes = random_bytes($length);

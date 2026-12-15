@@ -21,7 +21,6 @@ Href="/Settings/AegisMfa"
   mask-repeat:no-repeat;mask-position:center;mask-size:contain;
 }
 
-/* header size only, the Plugins page keeps 32px */
 .nav-item .icon-aegismfa{width:14px;height:14px;}
 </style>
 <script src="/plugins/aegis.mfa/js/aegis-mfa-header.js"></script>

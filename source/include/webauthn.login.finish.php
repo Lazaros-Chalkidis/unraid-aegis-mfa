@@ -5,8 +5,6 @@
    License: GPLv3
    ========================================================================= */
 
-// finishes a WebAuthn login ceremony - all the real work lives in aegis_mfa_verify_passkey_assertion(), this file is just wiring
-
 require_once '/usr/local/emhttp/plugins/aegis.mfa/include/AegisMfaEnroll.php';
 
 header('Content-Type: application/json');

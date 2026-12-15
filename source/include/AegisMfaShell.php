@@ -24,7 +24,6 @@ function aegis_mfa_shell_shield(int $size = 78): string {
          . '<path d="M12 12.6V15.2"/></svg>';
 }
 
-// css and svg are inline: these pages render before authentication, when no asset is guaranteed to be served
 function aegis_mfa_shell_open(string $title, string $extraCss = ''): void {
     $esc = fn($s) => htmlspecialchars((string)$s, ENT_QUOTES, 'UTF-8');
     [$host, $desc] = aegis_mfa_shell_identity();
@@ -81,7 +80,6 @@ body.amfa-th-azure {
 }
 .amfa-card {
     width: 50rem; max-width: 100%;
-    /* 9.6rem at our 10px root = the stock login's 6rem at its 16px root */
     margin: 9.6rem auto;
     background: var(--amfa-card); border-radius: 1rem;
     overflow: hidden; box-shadow: var(--amfa-shadow);
@@ -122,12 +120,15 @@ h1 { font-size: 2.6rem; font-weight: 700; }
     border-color: transparent; color: #fff;
 }
 .amfa-btn:disabled { opacity: .45; cursor: not-allowed; }
-.amfa-btn.ghost { border-color: var(--amfa-mut); color: var(--amfa-mut); }
-.amfa-btn.ghost:hover { background: none; border-color: var(--amfa-sub); color: var(--amfa-sub); }
+.amfa-btn.amfa-ghost { border-color: var(--amfa-mut); color: var(--amfa-mut); }
+.amfa-btn.amfa-ghost:hover { background: none; border-color: var(--amfa-sub); color: var(--amfa-sub); }
 .amfa-row { display: flex; justify-content: space-between; gap: 1rem; }
 .amfa-error { color: #e22828; font-size: 1.3rem; margin-top: 1.6rem; }
 .amfa-error .amfa-clock { display: block; margin-top: .3rem; color: var(--amfa-mut); font-size: 1.1rem; }
 .amfa-hint { font-size: 1.2rem; color: var(--amfa-mut); margin-top: 1.2rem; line-height: 1.55; }
+.amfa-hint a { color: inherit; }
+.amfa-hint a:hover { color: var(--amfa-orange); }
+.amfa-nowrap { white-space: nowrap; }
 .amfa-skip { margin-top: 1.8rem; }
 .amfa-skip a {
     color: var(--amfa-mut); font-size: 1.15rem; font-weight: 700;
@@ -163,7 +164,6 @@ h1 { font-size: 2.6rem; font-weight: 700; }
     .amfa-shieldbox { display: none; }
     .amfa-main { max-width: none; }
 }
-/* same breakpoint the stock login uses: card goes flush and full width */
 @media (max-width: 500px) {
     body { background: var(--amfa-card); }
     .amfa-card { margin: 0; border-radius: 0; width: 100%; box-shadow: none; }
@@ -181,8 +181,6 @@ h1 { font-size: 2.6rem; font-weight: 700; }
 <?php
 }
 
-// shared WebAuthn JS for the two pre-auth pages (challenge.view.php, setup.php) - returned as a bare string, not a <script> tag
-// both pages inline their own CSS/JS since no asset is guaranteed to be served before auth, so each caller wraps this in its own <script> block
 function aegis_mfa_webauthn_js(): string {
     return <<<'JS'
 function amfaB64uToBuf(s) {
@@ -224,8 +222,6 @@ function amfaCredToJson(cred, isCreate) {
 function amfaWebauthnSupported() {
     return !!(window.PublicKeyCredential && navigator.credentials && navigator.credentials.create);
 }
-// unraidCsrf is Unraid's own native token (var.ini csrf_token), required by webGUI's auto_prepend_file regardless of our own aegis_mfa_csrf token
-// sent as a header since our body is JSON, not a form field the native check would see in $_POST
 function amfaWebauthnRegister(csrf, unraidCsrf, label, onOk, onErr) {
     fetch('/plugins/aegis.mfa/include/webauthn.enroll.begin.php', {
         method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Csrf-Token': unraidCsrf },
@@ -259,6 +255,10 @@ function amfaWebauthnLogin(csrf, unraidCsrf, onOk, onErr) {
     }).catch(function (e) { onErr((e && e.message) || 'error'); });
 }
 JS;
+}
+
+function aegis_mfa_js($value): string {
+    return (string)json_encode($value, JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_INVALID_UTF8_SUBSTITUTE);
 }
 
 function aegis_mfa_shell_close(string $footHtml = ''): void {

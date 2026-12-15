@@ -7,13 +7,51 @@
 
 require_once __DIR__ . '/strict.php';
 
-// the gate and the challenge verifier. run: php tests/gate.test.php
+if (($argv[1] ?? '') === 'flashreads') {
+    final class AmfaCountingFlash {
+        public static int $hits = 0;
+        public $context;
+        private $h;
+        private static function real(string $p): string {
+            return $GLOBALS['argv'][2] . '/flash' . substr($p, strlen('amfacount://flash'));
+        }
+        public function url_stat(string $p, int $flags) { self::$hits++; return @stat(self::real($p)); }
+        public function stream_open(string $p, string $mode): bool {
+            self::$hits++;
+            $this->h = @fopen(self::real($p), $mode);
+            return $this->h !== false;
+        }
+        public function stream_read(int $n) { return fread($this->h, $n); }
+        public function stream_eof(): bool { return feof($this->h); }
+        public function stream_stat() { return fstat($this->h); }
+        public function stream_close(): void { fclose($this->h); }
+    }
+    stream_wrapper_register('amfacount', 'AmfaCountingFlash');
+    define('AEGIS_MFA_FLASH_DIR', 'amfacount://flash');
+    define('AEGIS_MFA_STATE_DIR', $argv[2] . '/state');
+    require __DIR__ . '/../source/include/AegisMfaGate.php';
+    $_SERVER['REMOTE_ADDR'] = '203.0.113.50';
+    $_SERVER['REQUEST_METHOD'] = 'GET';
+    $out = [];
+    foreach (['plain' => [], 'verified' => ['aegis_mfa' => ['verified' => true, 'user' => 'root', 'at' => time()]]] as $k => $extra) {
+        $_SESSION = ['unraid_login' => time(), 'unraid_user' => 'root'] + $extra;
+        AmfaCountingFlash::$hits = 0;
+        $out[$k] = [aegis_mfa_passed(), AmfaCountingFlash::$hits];
+    }
+    echo json_encode($out);
+    exit(0);
+}
 
 $work = sys_get_temp_dir() . '/aegis-mfa-gate-' . getmypid();
 @mkdir($work, 0700, true);
 define('AEGIS_MFA_FLASH_DIR', $work . '/flash');
 define('AEGIS_MFA_STATE_DIR', $work . '/state');
+define('AEGIS_MFA_NOTIFY_BIN', $work . '/notify');
+define('AEGIS_MFA_SESSION_DIR', $work);
 ini_set('session.save_path', $work);
+ini_set('session.use_cookies', '0');
+ini_set('session.cache_limiter', '');
+ini_set('session.serialize_handler', 'php');
 
 require __DIR__ . '/../source/include/AegisMfaGate.php';
 
@@ -35,7 +73,7 @@ function set_secrets(array $sec): void {
 function login_as(string $user): void {
     $_SESSION['unraid_login'] = time();
     $_SESSION['unraid_user']  = $user;
-    unset($_SESSION['aegis_mfa']);
+    unset($_SESSION['aegis_mfa'], $_SESSION['amfa_onhold'], $_SESSION['amfa_trusted']);
 
     $_SERVER['REQUEST_METHOD']       = 'GET';
     $_SERVER['HTTP_SEC_FETCH_DEST']  = 'document';
@@ -171,7 +209,6 @@ t('enrolled unverified, other url -> challenge', aegis_mfa_passed() === false);
 $_SERVER['REQUEST_URI'] = $SETUP;
 t('enrolled unverified, setup url -> allow', aegis_mfa_passed() === true);
 
-// the passkey ceremony endpoints need the same exemption, or nginx's auth_request layer intercepts the JSON request and hands back an empty 401
 $WEBAUTHN_PATHS = [
     '/plugins/aegis.mfa/include/webauthn.enroll.begin.php',
     '/plugins/aegis.mfa/include/webauthn.enroll.finish.php',
@@ -209,7 +246,6 @@ login_as('root');
 $_SERVER['REQUEST_URI'] = '/Dashboard';
 t('enrolled unverified, dashboard -> challenge', aegis_mfa_passed() === false);
 
-// the settings page carries the Disable button, so it is gated like anything else
 foreach (['/Settings/AegisMfa', '/plugins/aegis.mfa/AegisMfa.page',
           '/Settings/AegisMfa?foo=1'] as $bad) {
     $_SERVER['REQUEST_URI'] = $bad;
@@ -222,11 +258,9 @@ t('settings POST gated', aegis_mfa_passed() === false);
 $_SERVER['REQUEST_METHOD'] = 'GET';
 $_POST = [];
 
-// the wizard stays exempt or a pending user loops between /login and the challenge
 $_SERVER['REQUEST_URI'] = '/plugins/aegis.mfa/include/setup.php';
 t('setup url still allowed', aegis_mfa_passed() === true);
 
-// fully enforcing is the branch that unconditionally denies an enrolled-unverified session - exactly where the webauthn endpoints must stay reachable
 foreach ($WEBAUTHN_PATHS as $wp) {
     $_SERVER['REQUEST_URI'] = $wp;
     t("enforcing, webauthn endpoint still allowed: $wp", aegis_mfa_passed() === true);
@@ -288,7 +322,6 @@ login_as('root');
 $r2 = aegis_mfa_verify_submission('root', $code);
 t('replay second rejected', ($r2['ok'] ?? true) === false);
 
-// which credential was used has to be distinguishable, a backup code is a recovery event
 list($bkPlain, $bkHashed) = aegis_mfa_generate_backup_codes(4);
 set_secrets(['users' => ['root' => ['status' => 'enrolled', 'secret' => $REF_SECRET,
     'backup_codes' => $bkHashed, 'backup_codes_used' => []]]]);
@@ -377,6 +410,344 @@ t('lock_remaining positive', aegis_mfa_lock_remaining('192.0.2.200', 1000) === 6
 t('lock_remaining decays',   aegis_mfa_lock_remaining('192.0.2.200', 1300) === 300);
 t('lock_remaining zero past', aegis_mfa_lock_remaining('192.0.2.200', 2000) === 0);
 t('lock_remaining unknown ip', aegis_mfa_lock_remaining('192.0.2.222', 1000) === 0);
+
+@unlink(aegis_mfa_lockout_path());
+$NLOG = $work . '/notify.log';
+$nlog = function () use ($NLOG) { return @file($NLOG, FILE_IGNORE_NEW_LINES) ?: []; };
+file_put_contents(AEGIS_MFA_NOTIFY_BIN, "#!/bin/sh\necho \"\$@\" >> " . escapeshellarg($NLOG) . "\n");
+chmod(AEGIS_MFA_NOTIFY_BIN, 0755);
+set_config(['enabled' => true, 'enforce_after' => 0,
+    'lockout' => ['threshold' => 3, 'window_seconds' => 300, 'lock_seconds' => 600, 'account_threshold' => 4]]);
+set_secrets(['users' => [
+    'root'  => ['status' => 'enrolled', 'secret' => $REF_SECRET],
+    'media' => ['status' => 'enrolled', 'secret' => $REF_SECRET],
+]]);
+login_as('root');
+$seen = [];
+foreach (['198.51.100.1', '198.51.100.1', '198.51.100.2', '198.51.100.2'] as $addr) {
+    $_SERVER['REMOTE_ADDR'] = $addr;
+    $seen[] = aegis_mfa_verify_submission('root', '000000', 5000);
+}
+t('account: wrong codes add up across addresses', array_column($seen, 'remaining') === [2, 1, 1]
+    && ($seen[3]['locked'] ?? false) === true && ($seen[3]['retry_after'] ?? 0) === 600);
+t('account: no address is locked', !aegis_mfa_is_locked('198.51.100.1', 5000) && !aegis_mfa_is_locked('198.51.100.2', 5000));
+$_SERVER['REMOTE_ADDR'] = '198.51.100.3';
+$r = aegis_mfa_verify_submission('root', ref_code(0), 5001);
+t('account: a correct code from a new address is refused', ($r['ok'] ?? true) === false
+    && ($r['locked'] ?? false) === true && ($r['retry_after'] ?? 0) === 599 && !aegis_mfa_session_verified());
+$r = aegis_mfa_verify_passkey_assertion('root', ['id' => 'nope'], 5002);
+t('account: a passkey attempt is not turned away as locked', ($r['locked'] ?? false) === false && ($r['remaining'] ?? 0) === 2);
+t('account: a failed passkey is not counted as a code',
+    aegis_mfa_read_json(aegis_mfa_lockout_path())['accounts']['root']['count'] === 4);
+login_as('media');
+$_SERVER['REMOTE_ADDR'] = '198.51.100.3';
+$r = aegis_mfa_verify_submission('media', ref_code(0), 5003);
+t('account: another account signs in from the same address', ($r['ok'] ?? false) === true);
+login_as('root');
+$_SERVER['REMOTE_ADDR'] = '198.51.100.4';
+$r = aegis_mfa_verify_submission('root', '000000', 5600);
+t('account: counting starts again once the lock ran out', ($r['remaining'] ?? 0) === 2
+    && aegis_mfa_read_json(aegis_mfa_lockout_path())['accounts']['root']['count'] === 1);
+$r = aegis_mfa_verify_submission('root', ref_code(0), 5601);
+t('account: a correct code passes again', ($r['ok'] ?? false) === true && aegis_mfa_session_verified());
+
+t('account: the lock sent one notice', count($nlog()) === 1
+    && strpos($nlog()[0], '-s Aegis MFA locked the sign-in codes for root -d 4 wrong codes in 10 minutes, counted across all addresses. ') !== false
+    && substr($nlog()[0], -9) === ' -i alert');
+foreach ([5, 6, 7] as $i) {
+    $_SERVER['REMOTE_ADDR'] = "198.51.100.$i";
+    aegis_mfa_verify_submission('root', '000000', 5602);
+}
+t('account: locked again the same day, no second notice', aegis_mfa_lock_remaining('', 5602, 'root') === 600 && count($nlog()) === 1);
+foreach ([11, 12, 13, 14] as $i) {
+    $_SERVER['REMOTE_ADDR'] = "198.51.100.$i";
+    $r = aegis_mfa_verify_submission('root', '000000', 5000 + 86400);
+}
+t('account: a lock on another day sends a notice again', ($r['locked'] ?? false) === true && count($nlog()) === 2);
+chmod(AEGIS_MFA_NOTIFY_BIN, 0644);
+foreach ([21, 22, 23, 24] as $i) {
+    $_SERVER['REMOTE_ADDR'] = "198.51.100.$i";
+    $r = aegis_mfa_verify_submission('root', '000000', 5000 + 2 * 86400);
+}
+t('account: without the notify script the lock still holds', ($r['locked'] ?? false) === true && ($r['retry_after'] ?? 0) === 600
+    && count($nlog()) === 2);
+chmod(AEGIS_MFA_NOTIFY_BIN, 0755);
+
+@unlink(aegis_mfa_lockout_path());
+set_config(['enabled' => true, 'enforce_after' => 0,
+    'lockout' => ['threshold' => 3, 'window_seconds' => 300, 'lock_seconds' => 600, 'account_threshold' => 0]]);
+login_as('root');
+$seen = [];
+for ($i = 1; $i <= 8; $i++) {
+    $_SERVER['REMOTE_ADDR'] = "198.51.100.$i";
+    $seen[] = aegis_mfa_verify_submission('root', '000000', 7000)['remaining'] ?? -1;
+}
+t('account: limit switched off, addresses only', array_unique($seen) === [2]
+    && !isset(aegis_mfa_read_json(aegis_mfa_lockout_path())['accounts']));
+@unlink(aegis_mfa_lockout_path());
+
+$_SERVER['REMOTE_ADDR'] = '203.0.113.7';
+set_config(['enabled' => true, 'enforce_after' => 0, 'trust_lan' => ['10.0.0.0/24'], 'trusted_proxies' => ['203.0.113.7']]);
+set_secrets(['users' => ['root' => ['status' => 'enrolled', 'secret' => $REF_SECRET]]]);
+$_SERVER['HTTP_X_FORWARDED_FOR'] = '10.0.0.5, 198.51.100.9';
+login_as('root');
+t('proxy: a claimed trusted address -> challenge', aegis_mfa_passed() === false);
+for ($i = 0; $i < 5; $i++) aegis_mfa_verify_submission('root', '000000');
+t('proxy: the lock lands on the real client', aegis_mfa_is_locked('198.51.100.9') && !aegis_mfa_is_locked('10.0.0.5')
+    && !aegis_mfa_is_locked('203.0.113.7'));
+aegis_mfa_clear_failures('198.51.100.9');
+$_SERVER['HTTP_X_FORWARDED_FOR'] = '198.51.100.9, 10.0.0.5';
+login_as('root');
+t('proxy: a trusted address the proxy saw -> allow', aegis_mfa_passed() === true);
+unset($_SERVER['HTTP_X_FORWARDED_FOR']);
+
+$_SERVER['REMOTE_ADDR'] = '10.0.0.2';
+set_config(['enabled' => true, 'enforce_after' => 0, 'trust_lan' => ['10.0.0.0/24']]);
+login_as('root');
+t('proxy inside a trusted network, not listed -> everyone passes', aegis_mfa_passed() === true);
+set_config(['enabled' => true, 'enforce_after' => 0, 'trust_lan' => ['10.0.0.0/24'], 'trusted_proxies' => ['10.0.0.2']]);
+login_as('root');
+t('the same proxy once listed, no header -> challenge', aegis_mfa_passed() === false
+    && aegis_mfa_factor_state('root') === 'due');
+$_SERVER['HTTP_X_FORWARDED_FOR'] = 'not-an-address';
+t('the same proxy, junk in the header -> challenge', aegis_mfa_passed() === false);
+$_SERVER['HTTP_X_FORWARDED_FOR'] = '10.0.0.5';
+login_as('root');
+t('the same proxy, a trusted client behind it -> allow', aegis_mfa_passed() === true);
+unset($_SERVER['HTTP_X_FORWARDED_FOR']);
+$_SERVER['REMOTE_ADDR'] = '203.0.113.7';
+
+$STAMP = AEGIS_MFA_STATE_DIR . '/hold.ready';
+$HOLD  = aegis_mfa_hold_key();
+function held(): bool {
+    global $HOLD;
+    return !isset($_SESSION['unraid_user']) && ($_SESSION[$HOLD] ?? '') === 'root'
+        && strpos(session_encode(), 'unraid_user') === false;
+}
+function free(): bool {
+    global $HOLD;
+    return ($_SESSION['unraid_user'] ?? '') === 'root' && !isset($_SESSION[$HOLD]);
+}
+
+$_SERVER['REMOTE_ADDR'] = '203.0.113.70';
+unset($_SERVER['REQUEST_URI']);
+set_config(['enabled' => true, 'enforce_after' => 0]);
+set_secrets(['users' => ['root' => ['status' => 'enrolled', 'secret' => $REF_SECRET]]]);
+
+t('hold key as long as the user key', strlen($HOLD) === strlen('unraid_user'));
+t('hold key is not the user key',     strpos($HOLD, 'unraid_user') === false);
+
+@unlink($STAMP);
+login_as('root');
+t('hooks not ready -> challenge',     aegis_mfa_passed() === false);
+t('hooks not ready -> user kept',     free());
+
+@mkdir(AEGIS_MFA_STATE_DIR, 0700, true);
+touch($STAMP);
+login_as('root');
+t('due -> challenge',                 aegis_mfa_passed() === false);
+t('due -> user taken out',            held());
+t('due -> login marker kept',         !empty($_SESSION['unraid_login']));
+t('held user still known',            aegis_mfa_current_user() === 'root');
+t('held session still counts',        aegis_mfa_has_unraid_session() === true);
+t('held again -> challenge',          aegis_mfa_passed() === false);
+t('held again -> still held',         held());
+
+$_SERVER['HTTP_SEC_FETCH_DEST'] = 'empty';
+t('held, xhr -> challenge',           aegis_mfa_passed() === false && held());
+$_SERVER['HTTP_SEC_FETCH_DEST'] = 'document';
+
+$_SERVER['REQUEST_URI'] = $SETUP;
+t('held, setup url -> allow',         aegis_mfa_passed() === true);
+t('held, setup url -> still held',    held());
+foreach ($WEBAUTHN_PATHS as $wp) {
+    $_SERVER['REQUEST_URI'] = $wp;
+    t("held, webauthn endpoint allowed and held: $wp", aegis_mfa_passed() === true && held());
+}
+unset($_SERVER['REQUEST_URI']);
+
+$sid = session_id();
+session_write_close();
+$raw = (string)file_get_contents("$work/sess_$sid");
+t('held file has no user key',        strpos($raw, 'unraid_user') === false);
+t('held file keeps login marker',     strpos($raw, 'unraid_login') !== false);
+t('held file keeps the user',         strpos($raw, $HOLD . '|s:4:"root";') !== false);
+session_start();
+t('held session reloads',             held() && aegis_mfa_current_user() === 'root');
+
+aegis_mfa_clear_failures('203.0.113.70');
+$res = aegis_mfa_verify_submission('root', '000000');
+t('wrong code keeps the hold',        ($res['ok'] ?? true) === false && held());
+aegis_mfa_clear_failures('203.0.113.70');
+$res = aegis_mfa_verify_submission('root', ref_code(0));
+t('code releases the hold',           ($res['ok'] ?? false) === true && free());
+t('released -> allow',                aegis_mfa_passed() === true && free());
+$sid = session_id();
+session_write_close();
+t('released file has the user key',   strpos((string)file_get_contents("$work/sess_$sid"), 'unraid_user|s:4:"root";') !== false);
+session_start();
+
+list($hbPlain, $hbHashed) = aegis_mfa_generate_backup_codes(2);
+set_secrets(['users' => ['root' => ['status' => 'enrolled', 'secret' => $REF_SECRET,
+    'backup_codes' => $hbHashed, 'backup_codes_used' => []]]]);
+login_as('root');
+aegis_mfa_passed();
+t('held before backup code',          held());
+aegis_mfa_clear_failures('203.0.113.70');
+$res = aegis_mfa_verify_submission('root', $hbPlain[0]);
+t('backup code releases the hold',    ($res['ok'] ?? false) === true && free());
+
+set_secrets(['users' => [
+    'root'    => ['status' => 'enrolled', 'secret' => $REF_SECRET],
+    'lazaros' => ['status' => 'enrolled', 'secret' => $REF_SECRET],
+]]);
+login_as('root');
+aegis_mfa_passed();
+aegis_mfa_mark_verified('lazaros');
+t('verifying another user keeps the hold', held() && aegis_mfa_passed() === false);
+aegis_mfa_mark_verified('root');
+t('mark verified releases the hold',  free() && aegis_mfa_passed() === true);
+
+login_as('root');
+aegis_mfa_passed();
+$_SESSION['unraid_user'] = 'lazaros';
+t('new login over a held session -> challenge', aegis_mfa_passed() === false);
+t('new login over a held session -> held as the new user',
+    !isset($_SESSION['unraid_user']) && ($_SESSION[$HOLD] ?? '') === 'lazaros');
+set_secrets(['users' => ['root' => ['status' => 'enrolled', 'secret' => $REF_SECRET]]]);
+
+login_as('root');
+aegis_mfa_passed();
+t('held before trust',                held());
+set_config(['enabled' => true, 'enforce_after' => 0, 'trust_lan' => ['203.0.113.0/24']]);
+t('trusted address -> allow',         aegis_mfa_passed() === true);
+t('trusted address -> released',      free());
+t('trusted address remembered',       ($_SESSION[aegis_mfa_trust_key()] ?? '') === '203.0.113.70');
+$_SERVER['REMOTE_ADDR'] = '198.51.100.9';
+t('same session elsewhere -> challenge', aegis_mfa_passed() === false && held());
+t('trust forgotten elsewhere',        !isset($_SESSION[aegis_mfa_trust_key()]));
+$_SERVER['REMOTE_ADDR'] = '203.0.113.70';
+t('back on the trusted address -> allow', aegis_mfa_passed() === true && free());
+set_config(['enabled' => true, 'enforce_after' => 0]);
+t('trust removed -> challenge',       aegis_mfa_passed() === false && held());
+t('trust removed -> mark gone',       !isset($_SESSION[aegis_mfa_trust_key()]));
+
+set_config(['enabled' => true, 'enforce_after' => time() + 3600]);
+t('dry-run -> nudge, not held',       aegis_mfa_passed() === false && free());
+aegis_mfa_mark_nudged('root');
+t('dry-run nudged -> allow, not held', aegis_mfa_passed() === true && free());
+
+set_config(['enabled' => true, 'enforce_after' => 0]);
+set_secrets(['users' => ['root' => ['status' => 'pending', 'grace_until' => time() + 3600]]]);
+login_as('root');
+t('pending in grace -> nudge, not held', aegis_mfa_passed() === false && free());
+
+set_secrets(['users' => ['root' => ['status' => 'pending', 'grace_until' => time() - 10]]]);
+login_as('root');
+t('grace expired -> held',            aegis_mfa_passed() === false && held());
+$_SERVER['REQUEST_URI'] = $SETUP;
+t('grace expired, wizard reachable while held', aegis_mfa_passed() === true && held());
+unset($_SERVER['REQUEST_URI']);
+set_secrets(['users' => ['root' => ['status' => 'enrolled', 'secret' => $REF_SECRET]]]);
+aegis_mfa_mark_verified('root');
+t('enrolment done -> released',       free() && aegis_mfa_passed() === true);
+
+login_as('root');
+aegis_mfa_passed();
+set_config(['enabled' => false]);
+t('disabled -> allow and released',   aegis_mfa_passed() === true && free());
+
+set_config(['enabled' => true, 'enforce_after' => 0]);
+login_as('root');
+aegis_mfa_passed();
+touch(AEGIS_MFA_FLASH_DIR . '/DISABLE.flag');
+t('rescue flag -> allow and released', aegis_mfa_passed() === true && free());
+unlink(AEGIS_MFA_FLASH_DIR . '/DISABLE.flag');
+
+login_as('root');
+aegis_mfa_passed();
+set_secrets(['users' => []]);
+t('account dropped -> allow and released', aegis_mfa_passed() === true && free());
+set_secrets(['users' => ['root' => ['status' => 'enrolled', 'secret' => $REF_SECRET]]]);
+
+login_as('root');
+aegis_mfa_passed();
+unlink($STAMP);
+t('hooks no longer ready -> challenge, released', aegis_mfa_passed() === false && free());
+touch($STAMP);
+
+login_as('root');
+aegis_mfa_passed();
+ini_set('error_log', "$work/php.log");
+$_SERVER['REMOTE_ADDR'] = ['203.0.113.70'];
+t('gate error -> allow',              aegis_mfa_passed() === true);
+t('gate error -> released',           free());
+$_SERVER['REMOTE_ADDR'] = '203.0.113.70';
+aegis_mfa_passed();
+$_SERVER['REMOTE_ADDR'] = ['203.0.113.70'];
+aegis_mfa_hold_session();
+t('login hook error -> released',     free());
+$_SERVER['REMOTE_ADDR'] = '203.0.113.70';
+ini_restore('error_log');
+@unlink("$work/php.log");
+
+login_as('root');
+aegis_mfa_hold_session();
+t('login hook holds a due session',   held());
+login_as('root');
+unlink($STAMP);
+aegis_mfa_hold_session();
+t('login hook waits for the hooks',   free());
+touch($STAMP);
+set_config(['enabled' => true, 'enforce_after' => 0, 'trust_lan' => ['203.0.113.70']]);
+login_as('root');
+aegis_mfa_hold_session();
+t('login hook leaves a trusted address', free() && ($_SESSION[aegis_mfa_trust_key()] ?? '') === '203.0.113.70');
+set_config(['enabled' => true, 'enforce_after' => 0]);
+logout();
+aegis_mfa_hold_session();
+t('login hook without a login does nothing', $_SESSION === []);
+
+$_SESSION = [$HOLD => 'root'];
+t('hold without a login is no user',  aegis_mfa_current_user() === '' && aegis_mfa_passed() === true);
+$_SESSION = ['unraid_login' => time(), $HOLD => ['root']];
+t('malformed hold is no user',        aegis_mfa_current_user() === '');
+
+$_SESSION = ['unraid_login' => time(), $HOLD => 'root',
+    'aegis_mfa' => ['verified' => true, 'user' => 'root', 'at' => time()]];
+t('verified but held -> allow and released', aegis_mfa_passed() === true && free());
+
+login_as('root');
+aegis_mfa_passed();
+$_SESSION['note']             = 'x unraid_user y';
+$_SESSION['unraid_user_copy'] = 1;
+$_SESSION['aegis_mfa_enroll'] = ['passkey_cred' => ['id' => 'AAunraid_userBB']];
+$_SESSION['harmless']         = ['unraid', '_user'];
+aegis_mfa_hold_seal();
+t('seal drops a value naming the user key',  !isset($_SESSION['note']));
+t('seal drops a key naming the user key',    !isset($_SESSION['unraid_user_copy']));
+t('seal drops nested client data',           !isset($_SESSION['aegis_mfa_enroll']));
+t('seal keeps unrelated data',               ($_SESSION['harmless'] ?? null) === ['unraid', '_user']);
+t('sealed session still held',               held() && !empty($_SESSION['unraid_login']));
+
+login_as('root');
+$_SESSION['note'] = 'x unraid_user y';
+aegis_mfa_hold_seal();
+t('seal leaves a free session alone',        free() && ($_SESSION['note'] ?? '') === 'x unraid_user y');
+unset($_SESSION['note']);
+
+login_as('root');
+aegis_mfa_hold_apply('my_unraid_user');
+t('no hold for a name the swap cannot hide', free());
+logout();
+aegis_mfa_hold_apply('root');
+t('no hold without a login',                 $_SESSION === []);
+
+set_config(['enabled' => true, 'enforce_after' => 1]);
+set_secrets(['users' => ['root' => ['status' => 'enrolled', 'secret' => $REF_SECRET]]]);
+$reads = json_decode((string)shell_exec(PHP_BINARY . ' ' . escapeshellarg(__FILE__) . ' flashreads ' . escapeshellarg($work)), true);
+t('gate reads the flash for a session without a code', ($reads['plain'][0] ?? null) === false && ($reads['plain'][1] ?? 0) > 0);
+t('gate reads nothing on the flash for a verified session', ($reads['verified'] ?? null) === [true, 0]);
 
 echo "\ngate.test.php: {$pass} passed, {$fail} failed\n";
 foreach (glob("$work/flash/*") as $g) @unlink($g);

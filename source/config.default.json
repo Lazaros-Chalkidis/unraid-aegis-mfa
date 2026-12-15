@@ -7,7 +7,8 @@
     "lockout": {
         "threshold": 5,
         "window_seconds": 300,
-        "lock_seconds": 900
+        "lock_seconds": 900,
+        "account_threshold": 20
     },
     "lockout_history": true,
     "grace_period_days": 2,

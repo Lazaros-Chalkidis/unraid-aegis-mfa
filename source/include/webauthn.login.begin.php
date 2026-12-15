@@ -5,8 +5,6 @@
    License: GPLv3
    ========================================================================= */
 
-// begins a WebAuthn login ceremony pre-2FA - only hands out a challenge and this user's own credential ids, nothing else sensitive
-
 require_once '/usr/local/emhttp/plugins/aegis.mfa/include/AegisMfaEnroll.php';
 
 header('Content-Type: application/json');

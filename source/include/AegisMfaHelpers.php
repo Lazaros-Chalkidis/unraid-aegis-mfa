@@ -22,25 +22,25 @@ function aegis_mfa_var_ini(): array {
     return $v;
 }
 
-// not from HTTP_HOST, the caller sets that and it lands in the user's authenticator app
 function aegis_mfa_server_name(): string {
     $name = trim((string)(aegis_mfa_var_ini()['NAME'] ?? ''));
     return $name !== '' ? $name : (gethostname() ?: 'Unraid');
 }
 
-// recorded, not guessed from uid or shell: only accounts that turn up here can use 2FA
 function aegis_mfa_seen_webgui(string $user): bool {
     $sec = aegis_mfa_read_json(aegis_mfa_flash() . '/secrets.json');
     $u = $sec['users'][$user] ?? null;
     if (!is_array($u)) return false;
 
-    // enrolling means going through the wizard behind a password login, so it counts on its own.
-    // without this an account enrolled before seen_at existed reads as having no webGUI access
     return (int)($u['seen_at'] ?? 0) > 0 || ($u['status'] ?? '') === 'enrolled';
 }
 
+function aegis_mfa_valid_user(string $user): bool {
+    return (bool)preg_match('/^[a-z_][a-z0-9._-]{0,31}$/i', $user);
+}
+
 function aegis_mfa_mark_seen(string $user, ?int $now = null): bool {
-    if (!preg_match('/^[a-z_][a-z0-9._-]{0,31}$/i', $user)) return false;
+    if (!aegis_mfa_valid_user($user)) return false;
     if (aegis_mfa_seen_webgui($user)) return false;
     $now = $now ?? time();
     $wrote = false;
@@ -48,7 +48,6 @@ function aegis_mfa_mark_seen(string $user, ?int $now = null): bool {
         function ($sec) use ($user, $now, &$wrote) {
             if (!isset($sec['users']) || !is_array($sec['users'])) $sec['users'] = [];
 
-            // the account can turn up before the first sync, status is left for sync to fill in
             if (!isset($sec['users'][$user]) || !is_array($sec['users'][$user])) {
                 $sec['users'][$user] = [];
             }
@@ -60,11 +59,9 @@ function aegis_mfa_mark_seen(string $user, ?int $now = null): bool {
     return $wrote;
 }
 
-// dynamix.cfg only exists once Display settings are touched, and defaulting to black paints white on white
 function aegis_mfa_theme(): string {
     $known = ['black', 'white', 'azure', 'gray'];
 
-    // inside an emhttp page $display is already the merged user + default config
     $t = $GLOBALS['display']['theme'] ?? '';
     if (is_string($t) && in_array($t, $known, true)) return $t;
 
@@ -87,51 +84,74 @@ function aegis_mfa_theme_is_light(string $theme): bool {
 }
 
 function aegis_mfa_read_json(string $path): ?array {
-    if (!is_file($path)) return null;
-    $fp = @fopen($path, 'r');
-    if ($fp === false) return null;
-    $data = null;
-    if (flock($fp, LOCK_SH)) {
-        $raw = stream_get_contents($fp);
-        flock($fp, LOCK_UN);
-        $dec = json_decode((string)$raw, true);
-        if (is_array($dec)) $data = $dec;
-    }
-    fclose($fp);
-    return $data;
+    $raw = is_file($path) ? @file_get_contents($path) : false;
+    $dec = is_string($raw) ? json_decode($raw, true) : null;
+    return is_array($dec) ? $dec : null;
 }
 
-// read-modify-write under LOCK_EX on the same inode, so concurrent counter bumps are never lost
-function aegis_mfa_update_json(string $path, callable $fn, int $mode = 0600): bool {
-    $dir = dirname($path);
-    if (!is_dir($dir) && !@mkdir($dir, 0700, true)) return false;
-    $fp = @fopen($path, 'c+');
-    if ($fp === false) return false;
-    $ok = false;
-    if (flock($fp, LOCK_EX)) {
-        $raw = stream_get_contents($fp);
-        $data = json_decode((string)$raw, true);
-        if (!is_array($data)) $data = [];
-        $new = $fn($data);
-        if (is_array($new)) {
-            $json = json_encode($new, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES);
-            if ($json !== false && ftruncate($fp, 0) && rewind($fp)) {
-                $ok = fwrite($fp, $json) !== false;
-                fflush($fp);
-            }
-        }
-        flock($fp, LOCK_UN);
+function aegis_mfa_stored_json(string $path): ?array {
+    $raw = is_file($path) ? @file_get_contents($path) : '';
+    if ($raw === false) return null;
+    if (trim($raw) === '') return [];
+    $dec = json_decode($raw, true);
+    return is_array($dec) ? $dec : null;
+}
+
+function aegis_mfa_unreadable(): array {
+    $bad = [];
+    foreach (['config.json', 'secrets.json'] as $f) {
+        if (aegis_mfa_stored_json(aegis_mfa_flash() . '/' . $f) === null) $bad[] = $f;
     }
+    return $bad;
+}
+
+function aegis_mfa_save_failed(?string $path = null): string {
+    static $last = '';
+    if ($path !== null) $last = basename($path);
+    return $last;
+}
+
+function aegis_mfa_replace_json(string $path, array $data, int $mode): bool {
+    $json = json_encode($data, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES);
+    $tmp  = $path . '.tmp';
+    $fp   = $json === false ? false : @fopen($tmp, 'w');
+    if ($fp === false) return false;
+    @chmod($tmp, $mode);
+    $ok = fwrite($fp, $json) === strlen($json) && fflush($fp) && fsync($fp);
     fclose($fp);
-    if ($ok) @chmod($path, $mode);
+    $ok = $ok && @rename($tmp, $path);
+    if (!$ok) @unlink($tmp);
+    return $ok;
+}
+
+function aegis_mfa_update_json(string $path, callable $fn, int $mode = 0600, bool $heal = false): bool {
+    $dir   = dirname($path);
+    $state = aegis_mfa_state();
+    $ok    = false;
+    $skip  = false;
+    $lock  = (is_dir($dir) || @mkdir($dir, 0700, true)) && (is_dir($state) || @mkdir($state, 0700, true))
+        ? @fopen($state . '/' . basename($path) . '.lock', 'c') : false;
+    if ($lock !== false) {
+        if (flock($lock, LOCK_EX)) {
+            $old  = aegis_mfa_stored_json($path);
+            $read = $old !== null;
+            if ($read || $heal || strpos($path, $state . '/') === 0) {
+                $new  = $fn($read ? $old : []);
+                $skip = !is_array($new);
+                if (!$skip) $ok = ($read && $new === $old) || aegis_mfa_replace_json($path, $new, $mode);
+            }
+            flock($lock, LOCK_UN);
+        }
+        fclose($lock);
+    }
+    if (!$ok && !$skip) aegis_mfa_save_failed($path);
     return $ok;
 }
 
 function aegis_mfa_write_json(string $path, array $data, int $mode = 0600): bool {
-    return aegis_mfa_update_json($path, function ($old) use ($data) { return $data; }, $mode);
+    return aegis_mfa_update_json($path, function ($old) use ($data) { return $data; }, $mode, true);
 }
 
-// defaults deep-merged, so a partial or older config.json never leaves a key missing
 function aegis_mfa_config(bool $reload = false): array {
     static $cache = null;
     if ($cache !== null && !$reload) return $cache;
@@ -141,7 +161,7 @@ function aegis_mfa_config(bool $reload = false): array {
         'enforce_after'     => 0,
         'trust_lan'         => [],
         'trusted_proxies'   => [],
-        'lockout'           => ['threshold' => 5, 'window_seconds' => 300, 'lock_seconds' => 900],
+        'lockout'           => ['threshold' => 5, 'window_seconds' => 300, 'lock_seconds' => 900, 'account_threshold' => 20],
         'lockout_history'   => true,
         'grace_period_days' => 2,
         'webauthn_rp_origin'=> '',
@@ -158,7 +178,6 @@ function aegis_mfa_config(bool $reload = false): array {
     return $cache = $cfg;
 }
 
-// USB rescue: a flag file on the flash bypasses MFA entirely
 function aegis_mfa_disabled_by_flag(): bool {
     return is_file(aegis_mfa_flash() . '/DISABLE.flag');
 }
@@ -172,25 +191,23 @@ function aegis_mfa_enforcing(?int $now = null): bool {
     return ($now ?? time()) >= (int)(aegis_mfa_config()['enforce_after'] ?? 0);
 }
 
-// scheme+host of the configured passkey origin, "" until an admin sets one
+function aegis_mfa_webauthn_normalize_origin(string $origin): string {
+    return strtolower(rtrim(trim($origin), '/'));
+}
+
 function aegis_mfa_webauthn_rp_origin(): string {
-    $o = trim((string)(aegis_mfa_config()['webauthn_rp_origin'] ?? ''));
-    return $o;
+    return aegis_mfa_webauthn_normalize_origin((string)(aegis_mfa_config()['webauthn_rp_origin'] ?? ''));
 }
 
 function aegis_mfa_webauthn_configured(): bool {
     return aegis_mfa_webauthn_rp_origin() !== '';
 }
 
-// the WebAuthn rp.id: hostname only, no scheme, no port
 function aegis_mfa_webauthn_rp_id(): string {
     $host = parse_url(aegis_mfa_webauthn_rp_origin(), PHP_URL_HOST);
     return is_string($host) ? $host : '';
 }
 
-// scheme+host of the request actually being served right now
-// a TLS-terminating reverse proxy (NPM, Traefik, a Cloudflare Tunnel) leaves $_SERVER['HTTPS'] unset even on a real https:// request - this is the admin saying so
-// UI gate only, never the security check: verification always checks the origin clientDataJSON itself reports
 function aegis_mfa_webauthn_current_origin(): string {
     $https = (!empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off')
         || !empty(aegis_mfa_config()['webauthn_assume_https']);
@@ -199,7 +216,6 @@ function aegis_mfa_webauthn_current_origin(): string {
     return ($https ? 'https://' : 'http://') . $host;
 }
 
-// gates every passkey button in the UI, not itself a security boundary: verification always re-checks clientDataJSON.origin regardless
 function aegis_mfa_webauthn_available(): bool {
     if (!aegis_mfa_webauthn_configured()) return false;
     $cur = aegis_mfa_webauthn_current_origin();
@@ -207,10 +223,7 @@ function aegis_mfa_webauthn_available(): bool {
 }
 
 function aegis_mfa_webauthn_valid_origin(string $origin): bool {
-    $origin = trim($origin);
-    if (!preg_match('#^https://[^/\s]+$#i', $origin)) return false;
-    $host = parse_url($origin, PHP_URL_HOST);
-    return is_string($host) && $host !== '';
+    return (bool)preg_match('#^https://([a-z0-9][a-z0-9._-]*|\[[0-9a-f:.]+\])(:[0-9]{1,5})?$#i', trim($origin));
 }
 
 function aegis_mfa_cidr_match(string $ip, string $cidr): bool {
@@ -237,23 +250,22 @@ function aegis_mfa_cidr_match(string $ip, string $cidr): bool {
 }
 
 function aegis_mfa_ip_trusted(string $ip, ?array $cidrs = null): bool {
-    $cidrs = $cidrs ?? aegis_mfa_config()['trust_lan'];
-    foreach ($cidrs as $cidr) {
+    $cfg = aegis_mfa_config();
+    if (in_array($ip, $cfg['trusted_proxies'], true)) return false;
+    foreach ($cidrs ?? $cfg['trust_lan'] as $cidr) {
         if (is_string($cidr) && aegis_mfa_cidr_match($ip, $cidr)) return true;
     }
     return false;
 }
 
-// XFF is honoured only when REMOTE_ADDR is a configured proxy, otherwise it is trivially spoofable
 function aegis_mfa_client_ip(): string {
-    $remote = $_SERVER['REMOTE_ADDR'] ?? '';
+    $remote  = $_SERVER['REMOTE_ADDR'] ?? '';
     $proxies = aegis_mfa_config()['trusted_proxies'];
-    if ($remote !== '' && $proxies && in_array($remote, $proxies, true)) {
-        $xff = $_SERVER['HTTP_X_FORWARDED_FOR'] ?? '';
-        if ($xff !== '') {
-            $first = trim(explode(',', $xff)[0]);
-            if (filter_var($first, FILTER_VALIDATE_IP)) return $first;
-        }
+    if ($remote === '' || !in_array($remote, $proxies, true)) return $remote;
+    $hops = array_map('trim', explode(',', (string)($_SERVER['HTTP_X_FORWARDED_FOR'] ?? '')));
+    for ($i = count($hops) - 1; $i >= 0; $i--) {
+        if (filter_var($hops[$i], FILTER_VALIDATE_IP) === false) break;
+        if (!in_array($hops[$i], $proxies, true)) return $hops[$i];
     }
     return $remote;
 }
@@ -263,20 +275,126 @@ function aegis_mfa_session_name(): string {
 }
 
 function aegis_mfa_session_ensure(): bool {
+    static $sealed = false;
+    if (!$sealed) {
+        $sealed = true;
+        register_shutdown_function('aegis_mfa_hold_seal');
+    }
     if (session_status() === PHP_SESSION_ACTIVE) return true;
     if (session_status() === PHP_SESSION_DISABLED) return false;
     return @session_start();
 }
 
+function aegis_mfa_hold_key(): string {
+    return 'amfa_onhold';
+}
+
+function aegis_mfa_trust_key(): string {
+    return 'amfa_trusted';
+}
+
+function aegis_mfa_hold_ready(): bool {
+    return is_file(aegis_mfa_state() . '/hold.ready');
+}
+
+function aegis_mfa_held_user(): string {
+    $u = $_SESSION[aegis_mfa_hold_key()] ?? null;
+    return is_string($u) && $u !== '' && !empty($_SESSION['unraid_login']) ? $u : '';
+}
+
 function aegis_mfa_has_unraid_session(): bool {
-    return !empty($_SESSION['unraid_login']) && !empty($_SESSION['unraid_user']);
+    return !empty($_SESSION['unraid_login']) && aegis_mfa_current_user() !== '';
 }
 
 function aegis_mfa_current_user(): string {
-    return is_string($_SESSION['unraid_user'] ?? null) ? $_SESSION['unraid_user'] : '';
+    $u = $_SESSION['unraid_user'] ?? null;
+    if (is_string($u) && $u !== '') return $u;
+    return aegis_mfa_held_user();
 }
 
-// our own session namespace, unraid's keys are never touched. the flag is bound to the user so a switch cannot inherit it
+function aegis_mfa_hold_apply(string $user): void {
+    if ($user === '' || strpos($user, 'unraid_user') !== false || empty($_SESSION['unraid_login'])) return;
+    $_SESSION[aegis_mfa_hold_key()] = $user;
+    aegis_mfa_hold_seal();
+}
+
+function aegis_mfa_hold_release(): void {
+    $user = aegis_mfa_held_user();
+    unset($_SESSION[aegis_mfa_hold_key()]);
+    if ($user !== '' && !isset($_SESSION['unraid_user'])) $_SESSION['unraid_user'] = $user;
+}
+
+function aegis_mfa_hold_seal(): void {
+    if (!isset($_SESSION) || !is_array($_SESSION) || !isset($_SESSION[aegis_mfa_hold_key()])) return;
+    foreach ($_SESSION as $k => $v) {
+        if (strpos((string)$k, 'unraid_user') !== false || strpos(serialize($v), 'unraid_user') !== false) {
+            unset($_SESSION[$k]);
+        }
+    }
+}
+
+function aegis_mfa_session_dir(): string {
+    return defined('AEGIS_MFA_SESSION_DIR') ? AEGIS_MFA_SESSION_DIR : '/var/lib/php';
+}
+
+function aegis_mfa_session_files(): array {
+    $dir = aegis_mfa_session_dir();
+    $out = [];
+    foreach (@scandir($dir) ?: [] as $f) {
+        if (strncmp($f, 'sess_', 5) !== 0) continue;
+        $p = $dir . '/' . $f;
+        if (is_file($p) && !is_link($p)) $out[] = $p;
+    }
+    return $out;
+}
+
+function aegis_mfa_serial_end(string $s, int $p): ?int {
+    $t = $s[$p] ?? '';
+    if ($t === 'N') return ($s[$p + 1] ?? '') === ';' ? $p + 2 : null;
+    if ($t === 'b' || $t === 'i' || $t === 'd') {
+        $e = strpos($s, ';', $p);
+        return $e === false ? null : $e + 1;
+    }
+    if ($t === 's') {
+        if (!preg_match('/\Gs:(\d{1,9}):"/', $s, $m, 0, $p)) return null;
+        $e = $p + strlen($m[0]) + (int)$m[1];
+        return substr($s, $e, 2) === '";' ? $e + 2 : null;
+    }
+    if ($t === 'a') {
+        if (!preg_match('/\Ga:(\d{1,9}):\{/', $s, $m, 0, $p)) return null;
+        $q = $p + strlen($m[0]);
+        for ($i = 2 * (int)$m[1]; $i > 0 && $q !== null; $i--) $q = aegis_mfa_serial_end($s, $q);
+        return $q !== null && ($s[$q] ?? '') === '}' ? $q + 1 : null;
+    }
+    return null;
+}
+
+function aegis_mfa_session_decode(string $raw): ?array {
+    $out = [];
+    for ($p = 0, $n = strlen($raw); $p < $n; $p = $end) {
+        $bar = strpos($raw, '|', $p);
+        if ($bar === false) return null;
+        $end = aegis_mfa_serial_end($raw, $bar + 1);
+        if ($end === null) return null;
+        $out[substr($raw, $p, $bar - $p)] = @unserialize(substr($raw, $bar + 1, $end - $bar - 1), ['allowed_classes' => false]);
+    }
+    return $out;
+}
+
+function aegis_mfa_sessions_end(string $user): int {
+    if ($user === '') return 0;
+    $own = session_id();
+    $n = 0;
+    foreach (aegis_mfa_session_files() as $p) {
+        if ($own !== '' && basename($p) === 'sess_' . $own) continue;
+        $s = aegis_mfa_session_decode((string)@file_get_contents($p));
+        $who = $s['unraid_user'] ?? ($s[aegis_mfa_hold_key()] ?? null);
+        if ($who === $user && @unlink($p)) $n++;
+    }
+    if ($n > 0) @syslog(LOG_NOTICE, "aegis-mfa: 2FA changed for $user, signed out $n other " . ($n === 1 ? 'session' : 'sessions'));
+    return $n;
+}
+
 function aegis_mfa_mark_verified(?string $user = null): bool {
     if (!aegis_mfa_session_ensure()) return false;
     $user = $user ?? aegis_mfa_current_user();
@@ -284,8 +402,8 @@ function aegis_mfa_mark_verified(?string $user = null): bool {
 
     aegis_mfa_mark_seen($user);
 
-    // no regenerate here, unraid's .login.php already does it with delete_old_session at password login
     $_SESSION['aegis_mfa'] = ['verified' => true, 'user' => $user, 'at' => time()];
+    if (aegis_mfa_held_user() === $user) aegis_mfa_hold_release();
     return true;
 }
 
@@ -315,7 +433,6 @@ function aegis_mfa_session_nudged(): bool {
     return $user !== '' && ($m['user'] ?? '') === $user;
 }
 
-// only bounce top-level navigations. bouncing assets or pollers floods the nginx authlimit zone
 function aegis_mfa_request_is_navigation(): bool {
     if (($_SERVER['REQUEST_METHOD'] ?? '') !== 'GET') return false;
     $dest = $_SERVER['HTTP_SEC_FETCH_DEST'] ?? null;
@@ -323,8 +440,6 @@ function aegis_mfa_request_is_navigation(): bool {
     return strpos((string)($_SERVER['HTTP_ACCEPT'] ?? ''), 'text/html') !== false;
 }
 
-// a browser asking for a page, form posts included. anything else gets a bare 401 instead of
-// our html, or unraid's own pollers end up parsing the challenge page as their data
 function aegis_mfa_request_wants_page(): bool {
     $dest = $_SERVER['HTTP_SEC_FETCH_DEST'] ?? null;
     if ($dest !== null) return $dest === 'document';
@@ -332,7 +447,6 @@ function aegis_mfa_request_wants_page(): bool {
     return $accept === '' || stripos($accept, 'text/html') !== false;
 }
 
-// webGUI-capable users only: in passwd, with a usable shadow hash. lock markers cannot log in
 function aegis_mfa_unraid_users(?callable $getent = null): array {
     $getent = $getent ?? function (string $db): array {
         $out = [];
@@ -361,7 +475,6 @@ function aegis_mfa_unraid_users(?callable $getent = null): array {
     return $users;
 }
 
-// a snapshot missing root means a bad read, not no users. add-only then, or one bad read wipes every enrolment
 function aegis_mfa_sync_users(?callable $getent = null, ?int $now = null): array {
     $now   = $now ?? time();
     $live  = aegis_mfa_unraid_users($getent);
@@ -380,7 +493,6 @@ function aegis_mfa_sync_users(?callable $getent = null, ?int $now = null): array
                     $sec['users'][$u] = ['status' => 'pending', 'grace_until' => $now + $grace];
                     $added[] = $u;
                 } elseif (($sec['users'][$u]['status'] ?? '') === '') {
-                    // seen_at can be written before the first sync, keep it and fill in the rest
                     $sec['users'][$u]['status']      = 'pending';
                     $sec['users'][$u]['grace_until'] = $now + $grace;
                     $added[] = $u;
@@ -428,7 +540,6 @@ function aegis_mfa_get_last_step(string $user): int {
     return (int)($sec['users'][$user]['last_step'] ?? 0);
 }
 
-// true only when this call advanced the step, so two parallel posts of one code cannot both pass
 function aegis_mfa_set_last_step(string $user, int $step): bool {
     $advanced = false;
     aegis_mfa_update_json(aegis_mfa_flash() . '/secrets.json',
@@ -444,23 +555,27 @@ function aegis_mfa_set_last_step(string $user, int $step): bool {
     return $advanced;
 }
 
-// counters live in RAM on purpose, cleared on reboot, keeps brute force off the flash
 function aegis_mfa_lockout_path(): string {
     return aegis_mfa_state() . '/lockout.json';
 }
 
 function aegis_mfa_is_locked(string $ip, ?int $now = null): bool {
-    $d = aegis_mfa_read_json(aegis_mfa_lockout_path());
-    $e = $d['failures'][$ip] ?? null;
-    return is_array($e) && (int)($e['locked_until'] ?? 0) > ($now ?? time());
+    return aegis_mfa_lock_remaining($ip, $now) > 0;
 }
 
-function aegis_mfa_record_failure(string $ip, string $user, ?int $now = null): int {
+function aegis_mfa_lock_remaining(string $ip, ?int $now = null, string $user = ''): int {
+    $d = aegis_mfa_read_json(aegis_mfa_lockout_path());
+    $until = max((int)($d['failures'][$ip]['locked_until'] ?? 0), (int)($d['accounts'][$user]['locked_until'] ?? 0));
+    return max(0, $until - ($now ?? time()));
+}
+
+function aegis_mfa_record_failure(string $ip, string $user, ?int $now = null, bool $code = false): int {
     $lk = aegis_mfa_config()['lockout'];
     $now = $now ?? time();
+    $max = $code ? (int)$lk['account_threshold'] : 0;
     $remaining = 0;
     aegis_mfa_update_json(aegis_mfa_lockout_path(),
-        function ($d) use ($ip, $user, $now, $lk, &$remaining) {
+        function ($d) use ($ip, $user, $now, $lk, $max, &$remaining) {
             $e = $d['failures'][$ip] ?? null;
             if (!is_array($e) || $now - (int)($e['first_at'] ?? 0) > $lk['window_seconds']) {
                 $e = ['count' => 0, 'first_at' => $now];
@@ -482,9 +597,21 @@ function aegis_mfa_record_failure(string $ip, string $user, ?int $now = null): i
             $remaining = max(0, $lk['threshold'] - $e['count']);
             $d['failures'][$ip] = $e;
             if (count($d['failures']) > aegis_mfa_failures_max()) {
-                $d['failures'] = aegis_mfa_trim_map($d['failures'], 'last_at', aegis_mfa_failures_max());
+                unset($d['failures'][$ip]);
+                $d['failures'] = aegis_mfa_trim_map($d['failures'], 'last_at', aegis_mfa_failures_max() - 1, $now);
+                $d['failures'][$ip] = $e;
             }
-            // the per-ip counters go on success and with the window, the card needs one that only the date resets
+            if ($max > 0) {
+                $a = is_array($d['accounts'][$user] ?? null) ? $d['accounts'][$user] : [];
+                $until = (int)($a['locked_until'] ?? 0);
+                if ($until <= $now && ($until > 0 || $now - (int)($a['first_at'] ?? 0) > $lk['lock_seconds'])) {
+                    $a = ['count' => 0, 'first_at' => $now];
+                }
+                $a['count'] = (int)($a['count'] ?? 0) + 1;
+                if ($a['count'] >= $max && $until <= $now) $a['locked_until'] = $now + $lk['lock_seconds'];
+                $d['accounts'][$user] = $a;
+                $remaining = min($remaining, max(0, $max - $a['count']));
+            }
             $day = date('Y-m-d', $now);
             if (($d['day']['date'] ?? '') !== $day) $d['day'] = ['date' => $day, 'count' => 0];
             $d['day']['count']++;
@@ -517,11 +644,15 @@ function aegis_mfa_prune_lockouts(?int $now = null): bool {
                 $fresh  = $now - (int)($e['last_at'] ?? 0) <= $lk['window_seconds'];
                 if (!$locked && !$fresh) unset($d['failures'][$ip]);
             }
+            foreach (($d['accounts'] ?? []) as $user => $a) {
+                $locked = (int)($a['locked_until'] ?? 0) > $now;
+                $fresh  = $now - (int)($a['first_at'] ?? 0) <= $lk['lock_seconds'];
+                if (!$locked && !$fresh) unset($d['accounts'][$user]);
+            }
             return $d;
         });
 }
 
-// RAM alongside the counters, the flash copy is a snapshot the cron takes
 function aegis_mfa_history_path(): string {
     return aegis_mfa_flash() . '/lockouts.json';
 }
@@ -530,19 +661,20 @@ function aegis_mfa_history_max(): int {
     return 100;
 }
 
-// every failure rewrites the whole tmpfs file, so a flood from many addresses needs a ceiling
 function aegis_mfa_failures_max(): int {
     return 500;
 }
 
-function aegis_mfa_trim_map(array $map, string $key, int $max): array {
-    uasort($map, function ($a, $b) use ($key) {
-        return (int)($b[$key] ?? 0) <=> (int)($a[$key] ?? 0);
+function aegis_mfa_trim_map(array $map, string $key, int $max, ?int $lockedAt = null): array {
+    $rank = function ($e) use ($key, $lockedAt) {
+        return [$lockedAt !== null && (int)($e['locked_until'] ?? 0) > $lockedAt, (int)($e[$key] ?? 0)];
+    };
+    uasort($map, function ($a, $b) use ($rank) {
+        return $rank($b) <=> $rank($a);
     });
     return array_slice($map, 0, $max, true);
 }
 
-// one row per address, newest first, oldest dropped past the cap
 function aegis_mfa_history_trim(array $entries): array {
     return aegis_mfa_trim_map($entries, 'locked_at', aegis_mfa_history_max());
 }
@@ -570,7 +702,6 @@ function aegis_mfa_history_disk(): array {
     return is_array($e) ? $e : [];
 }
 
-// called from the cron: writes only when the merged set differs from what is already on disk
 function aegis_mfa_flush_lockout_history(): bool {
     if (empty(aegis_mfa_config()['lockout_history'])) return false;
     $ram = aegis_mfa_history_ram();
@@ -598,7 +729,78 @@ function aegis_mfa_lockout_history(?int $now = null): array {
     return $out;
 }
 
-// drops the row and the live counter with it, so on an active lock this is the unlock
+function aegis_mfa_unlock_ip(string $ip, ?int $now = null): bool {
+    if (filter_var($ip, FILTER_VALIDATE_IP) === false) return false;
+    $now  = $now ?? time();
+    $disk = aegis_mfa_history_disk()[$ip] ?? null;
+    return aegis_mfa_update_json(aegis_mfa_lockout_path(), function ($d) use ($ip, $now, $disk) {
+        if (!is_array($d['history'] ?? null)) $d['history'] = [];
+        $row = is_array($d['history'][$ip] ?? null) ? $d['history'][$ip] : $disk;
+        $who = $d['failures'][$ip]['username'] ?? ($row['username'] ?? null);
+        if (is_string($who)) unset($d['accounts'][$who]);
+        unset($d['failures'][$ip]);
+        if (is_array($row) && (int)($row['locked_until'] ?? 0) > $now) {
+            $row['locked_until'] = $now;
+            $d['history'][$ip] = $row;
+        }
+        return $d;
+    });
+}
+
+function aegis_mfa_unlock_account(string $user): bool {
+    $had = false;
+    aegis_mfa_update_json(aegis_mfa_lockout_path(), function ($d) use ($user, &$had) {
+        $had = isset($d['accounts'][$user]);
+        unset($d['accounts'][$user]);
+        return $d;
+    });
+    return $had;
+}
+
+function aegis_mfa_notify_bin(): string {
+    $bin = defined('AEGIS_MFA_NOTIFY_BIN') ? AEGIS_MFA_NOTIFY_BIN : '/usr/local/emhttp/webGui/scripts/notify';
+    return @is_executable($bin) ? $bin : '';
+}
+
+function aegis_mfa_notify(string $subject, string $text, string $level): bool {
+    $bin = aegis_mfa_notify_bin();
+    if ($bin === '') return false;
+    $rc = 1;
+    @exec(escapeshellarg($bin)
+        . ' -e ' . escapeshellarg('Aegis MFA')
+        . ' -s ' . escapeshellarg($subject)
+        . ' -d ' . escapeshellarg($text)
+        . ' -i ' . escapeshellarg($level) . ' >/dev/null 2>&1', $out, $rc);
+    return $rc === 0;
+}
+
+function aegis_mfa_account_lock_alert(string $user): bool {
+    try {
+        if (!aegis_mfa_valid_user($user) || aegis_mfa_notify_bin() === '') return false;
+        $due = false;
+        aegis_mfa_update_json(aegis_mfa_lockout_path(), function ($d) use ($user, &$due) {
+            if (!empty($d['day']['alerted'][$user])) return null;
+            $d['day']['alerted'][$user] = true;
+            $due = true;
+            return $d;
+        });
+        if (!$due) return false;
+        $lk   = aegis_mfa_config()['lockout'];
+        $mins = max(1, (int)ceil($lk['lock_seconds'] / 60));
+        $span = $mins . ($mins === 1 ? ' minute' : ' minutes');
+        return aegis_mfa_notify(
+            "Aegis MFA locked the sign-in codes for $user",
+            (int)$lk['account_threshold'] . " wrong codes in $span, counted across all addresses. "
+            . "Whoever sent them got past the password for $user first, so change it. "
+            . "Codes for $user are refused for the next $span, passkeys still work, and aegis-mfa unlock $user from SSH or the console lifts the lock. "
+            . 'The syslog has every attempt with its address. This notice comes once a day per account.',
+            'alert');
+    } catch (\Throwable $e) {
+        @error_log('aegis-mfa notify: ' . $e->getMessage());
+        return false;
+    }
+}
+
 function aegis_mfa_forget_lockout(string $ip): bool {
     if (filter_var($ip, FILTER_VALIDATE_IP) === false) return false;
     aegis_mfa_update_json(aegis_mfa_lockout_path(), function ($d) use ($ip) {
@@ -609,10 +811,9 @@ function aegis_mfa_forget_lockout(string $ip): bool {
     return aegis_mfa_update_json(aegis_mfa_history_path(), function ($d) use ($ip) {
         unset($d['entries'][$ip]);
         return $d;
-    });
+    }, 0600, true);
 }
 
-// expired rows only: an address still serving its lock stays visible, unlock it on its own row
 function aegis_mfa_clear_lockout_history(?int $now = null): int {
     $now = $now ?? time();
     $gone = 0;
@@ -633,7 +834,7 @@ function aegis_mfa_clear_lockout_history(?int $now = null): int {
                 if ($expired($e)) unset($d['entries'][$ip]);
             }
             return $d;
-        });
+        }, 0600, true);
     }
     return $gone;
 }

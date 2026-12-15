@@ -7,8 +7,6 @@
 
 require_once __DIR__ . '/strict.php';
 
-// TOTP core against the RFC vectors. run: php tests/totp.test.php
-
 require __DIR__ . '/../source/include/AegisMfaTotp.php';
 
 $pass = 0; $fail = 0;

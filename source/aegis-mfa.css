@@ -4,7 +4,6 @@
    License: GPLv3
    ========================================================================= */
 
-/* tokens */
 :root {
   --amfa-c-text:          rgba(255,255,255,.87);
   --amfa-c-text-mid:      rgba(255,255,255,.60);
@@ -40,6 +39,10 @@
 
   --amfa-green:          #4caf50;
   --amfa-blue:           #4a90e2;
+
+  --amfa-power-on:       #ee7373;
+  --amfa-power-off:      #4caf50;
+  --amfa-dry-btn:        #8ab8f0;
 }
 
 .amfa-light {
@@ -72,6 +75,10 @@
 
   --amfa-green:          #2e7d32;
   --amfa-blue:           #1565c0;
+
+  --amfa-power-on:       #a81c1c;
+  --amfa-power-off:      #256628;
+  --amfa-dry-btn:        #0d47a1;
 }
 
 .amfa-theme-azure {
@@ -139,7 +146,6 @@
   display: block;
   font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
 }
-/* responsive */
 @media (max-width: 768px) {
   .aegis-mfa-settings {
     width: 95%;
@@ -156,7 +162,6 @@
   padding: 0;
 }
 
-/* collapsible sections */
 .amfa-sec {
   border-bottom: 1px solid var(--amfa-c-border);
 }
@@ -179,7 +184,7 @@
 
 .amfa-sec-hd:hover { background: var(--amfa-sec-hd-hover); }
 
-.amfa-sec.closed .amfa-sec-hd { border-bottom: none; }
+.amfa-sec.amfa-closed .amfa-sec-hd { border-bottom: none; }
 
 .amfa-sec-hd > span:first-child {
   font-size: 13px;
@@ -197,13 +202,13 @@
   transition: transform .25s;
 }
 
-.amfa-sec.closed .amfa-sec-arrow {
+.amfa-sec.amfa-closed .amfa-sec-arrow {
   transform: translateY(-50%) rotate(180deg);
 }
 
 .amfa-sec-bd { display: block; }
 
-.amfa-sec.closed .amfa-sec-bd { display: none; }
+.amfa-sec.amfa-closed .amfa-sec-bd { display: none; }
 
 .amfa-pill {
   margin-left: auto;
@@ -265,7 +270,6 @@
   color: #ffb300;
 }
 
-/* description and its red note share one left edge */
 .amfa-r-desccol {
   display: flex;
   flex-direction: column;
@@ -289,7 +293,6 @@
   font-weight: 500;
 }
 
-/* on/off switches */
 .amfa-toggle {
   position: relative;
   display: inline-flex;
@@ -344,9 +347,9 @@
   transition: color .2s;
 }
 
-.amfa-toggle-txt.on { color: var(--amfa-green); }
+.amfa-toggle-txt.amfa-on { color: var(--amfa-green); }
 
-.amfa-toggle-txt.off { color: var(--amfa-c-text-faint); }
+.amfa-toggle-txt.amfa-off { color: var(--amfa-c-text-faint); }
 
 .amfa-light .amfa-select {
   background-color: #fff;
@@ -424,7 +427,6 @@
   color: var(--amfa-c-text) !important;
 }
 
-/* apply / reset / done bar */
 .amfa-actions-bar {
   display: flex;
   gap: 6px;
@@ -500,7 +502,6 @@
   border-color: var(--amfa-c-text-faint) !important;
 }
 
-/* footer */
 .amfa-footer-row {
   display: flex;
   flex-direction: column;
@@ -627,7 +628,6 @@
   opacity: 0.85;
 }
 
-/* contributor block under the author, grey role so it does not compete with Author */
 .amfa-credits-contrib {
   margin-top: 18px;
   padding-top: 14px;
@@ -799,14 +799,13 @@
 .amfa-light .amfa-credits-contrib .amfa-credits-role { color: rgba(0,0,0,.45); }
 .amfa-light .amfa-credits-contrib-what { color: rgba(0,0,0,.45); }
 
-/* confirm dialog */
 .amfa-confirm-overlay {
   display: none;
   position: fixed; inset: 0; z-index: 10000;
   background: rgba(0,0,0,.55);
   align-items: center; justify-content: center;
 }
-.amfa-confirm-overlay.open { display: flex; }
+.amfa-confirm-overlay.amfa-open { display: flex; }
 
 .amfa-confirm-box {
   width: 400px; max-width: 92vw;
@@ -823,10 +822,32 @@
   font-size: 15px;
   background: var(--amfa-accent-dim); color: var(--amfa-accent);
 }
-.amfa-confirm-box.danger .amfa-confirm-icon { background: rgba(224,82,82,.12); color: #e05252; }
+.amfa-confirm-box.amfa-danger .amfa-confirm-icon { background: rgba(224,82,82,.12); color: #e05252; }
 .amfa-confirm-text { min-width: 0; }
 .amfa-confirm-title { font-size: 13px; font-weight: 600; margin-bottom: 5px; color: var(--amfa-c-text); }
 .amfa-confirm-msg { font-size: 12px; line-height: 1.55; color: var(--amfa-c-text-mid); }
+.amfa-confirm-box.amfa-ask .amfa-confirm-text { flex: 1; }
+.amfa-confirm-input {
+  appearance: none !important;
+  -webkit-appearance: none !important;
+  display: none !important;
+  width: 100% !important;
+  min-width: 0 !important;
+  height: auto !important;
+  margin: 10px 0 0 !important;
+  box-sizing: border-box !important;
+  background: var(--amfa-ctrl-bg) !important;
+  border: 1px solid var(--amfa-ctrl-border) !important;
+  border-radius: 5px !important;
+  box-shadow: none !important;
+  color: var(--amfa-c-text) !important;
+  font-size: 12px !important;
+  line-height: 1.4 !important;
+  padding: 6px 9px !important;
+}
+.amfa-confirm-box.amfa-ask .amfa-confirm-input { display: block !important; }
+.amfa-confirm-input::placeholder { color: var(--amfa-c-text-faint) !important; opacity: 1; }
+.amfa-confirm-input:focus { outline: none !important; border-color: var(--amfa-accent) !important; }
 
 .amfa-confirm-foot {
   padding: 11px 20px; background: #181818;
@@ -857,8 +878,8 @@
   color: #fff !important;
 }
 .amfa-confirm-ok:hover { background: #d56a35 !important; border-color: #d56a35 !important; }
-.amfa-confirm-box.danger .amfa-confirm-ok { background: #e05252 !important; border-color: #e05252 !important; }
-.amfa-confirm-box.danger .amfa-confirm-ok:hover { background: #c94040 !important; border-color: #c94040 !important; }
+.amfa-confirm-box.amfa-danger .amfa-confirm-ok { background: #e05252 !important; border-color: #e05252 !important; }
+.amfa-confirm-box.amfa-danger .amfa-confirm-ok:hover { background: #c94040 !important; border-color: #c94040 !important; }
 
 .amfa-light .amfa-confirm-box {
   background: #fff;
@@ -874,7 +895,6 @@
 }
 .amfa-theme-gray .amfa-confirm-foot { background: #252525; border-top-color: rgba(255,255,255,.10); }
 
-/* the admin's own address, click to add */
 .amfa-myip,
 .amfa-myip:link,
 .amfa-myip:visited {
@@ -1022,7 +1042,7 @@
 }
 .amfa-tab .amfa-tabicon { opacity: .9; }
 .amfa-tab:hover { background: var(--amfa-c-bg-hover); color: var(--amfa-c-text); }
-.amfa-tab.active {
+.amfa-tab.amfa-active {
   background: var(--amfa-panel-bg);
   color: var(--amfa-c-text);
   border-color: rgba(244,125,66,.55);
@@ -1066,11 +1086,6 @@
 }
 
 
-/* ============================================================================
-   AEGIS MFA specific components, built on the tokens above.
-   ========================================================================= */
-
-/* page header */
 .amfa-head {
   display: flex;
   align-items: center;
@@ -1087,15 +1102,16 @@
 @media (max-width: 768px)  { .amfa-head { width: 100%; max-width: 100%; flex-direction: column; align-items: stretch; } }
 
 .amfa-head-title { display: flex; align-items: center; gap: .9rem; min-width: 0; }
-/* no background of its own, so it takes unraid's text colour: a bad theme read can only make it plain */
 .amfa-head-title .amfa-shield { width: 34px; height: 34px; color: inherit; opacity: .9; flex-shrink: 0; }
 .amfa-head-title h2 { font-size: 17px; font-weight: 600; margin: 0; color: inherit; line-height: 1.2; }
-.amfa-head-title p  { font-size: 11.5px; margin: 2px 0 0; color: inherit; opacity: .55; line-height: 1.2; }
+.amfa-head-title p  { font-size: 11.5px; margin: 2px 0 0; color: inherit; opacity: .72; line-height: 1.2; }
+.amfa-theme-azure .amfa-head-title,
+.amfa-theme-gray .amfa-head-title { color: var(--amfa-c-text); }
 .amfa-suite {
   font-size: 9px;
   font-weight: 400;
   letter-spacing: .2px;
-  opacity: .42;
+  opacity: .68;
   margin-left: 7px;
   vertical-align: 1px;
   white-space: nowrap;
@@ -1115,21 +1131,19 @@
   width: auto !important;
   flex-shrink: 0;
 }
-.amfa-power-btn.on {
+.amfa-power-btn.amfa-on {
   background: rgba(224,82,82,.12) !important;
   border: 1px solid rgba(224,82,82,.4) !important;
-  color: #e05252 !important;
+  color: var(--amfa-power-on) !important;
 }
-.amfa-power-btn.on:hover  { background: rgba(224,82,82,.2) !important; border-color: rgba(224,82,82,.6) !important; }
-.amfa-light .amfa-power-btn.on { color: #c62828 !important; }
-.amfa-power-btn.off {
+.amfa-power-btn.amfa-on:hover  { background: rgba(224,82,82,.2) !important; border-color: rgba(224,82,82,.6) !important; }
+.amfa-power-btn.amfa-off {
   background: rgba(76,175,80,.12) !important;
   border: 1px solid rgba(76,175,80,.4) !important;
-  color: var(--amfa-green) !important;
+  color: var(--amfa-power-off) !important;
 }
-.amfa-power-btn.off:hover { background: rgba(76,175,80,.2) !important; border-color: rgba(76,175,80,.6) !important; }
+.amfa-power-btn.amfa-off:hover { background: rgba(76,175,80,.2) !important; border-color: rgba(76,175,80,.6) !important; }
 
-/* the whole MFA body shares the panel width */
 .aegis-mfa-settings { width: 80%; max-width: 80%; margin: 0 auto 2rem; }
 @media (max-width: 1400px) { .aegis-mfa-settings { width: 78%; max-width: 78%; } }
 @media (max-width: 1200px) { .aegis-mfa-settings { width: 86%; max-width: 86%; } }
@@ -1137,8 +1151,6 @@
 @media (max-width: 900px)  { .aegis-mfa-settings { width: 96vw; max-width: 96vw; } }
 @media (max-width: 768px)  { .aegis-mfa-settings { width: 100%; max-width: 100%; } }
 
-/* status notices (info / warn / error / dry-run) */
-/* tinted, not opaque, so it also sits on the page: colour comes from unraid, the tint carries the meaning */
 .amfa-note {
   border-radius: 6px;
   padding: 10px 14px;
@@ -1147,16 +1159,18 @@
   margin-bottom: 12px;
   color: inherit;
 }
-.amfa-note.ok   { background: rgba(76,175,80,.1);  border: 1px solid rgba(76,175,80,.35); }
+.amfa-theme-azure .amfa-note,
+.amfa-theme-gray .amfa-note { color: var(--amfa-c-text); }
+.amfa-note.amfa-ok   { background: rgba(76,175,80,.1);  border: 1px solid rgba(76,175,80,.35); }
 .amfa-note.amfa-warn { background: rgba(244,125,66,.1); border: 1px solid rgba(244,125,66,.4); }
-.amfa-note.err  { background: rgba(224,82,82,.1);  border: 1px solid rgba(224,82,82,.4); }
-.amfa-note.dry  {
+.amfa-note.amfa-err  { background: rgba(224,82,82,.1);  border: 1px solid rgba(224,82,82,.4); }
+.amfa-note.amfa-dry  {
   background: rgba(74,144,226,.11);
   border: 1px solid rgba(74,144,226,.4);
   border-left-width: 4px;
 }
-.amfa-note.dry b { display: block; margin-bottom: .3rem; font-size: 13.5px; }
-.amfa-note.dry .amfa-inline { margin-top: .6rem; }
+.amfa-note.amfa-dry b { display: block; margin-bottom: .3rem; font-size: 13.5px; }
+.amfa-note.amfa-dry .amfa-inline { margin-top: .6rem; }
 .amfa-note code {
   font-family: 'JetBrains Mono', Consolas, monospace;
   font-size: 11.5px;
@@ -1166,7 +1180,6 @@
 }
 .amfa-light .amfa-note code { background: rgba(0,0,0,.08); }
 
-/* inline note button (Enforce now) */
 .amfa-note .amfa-inline button {
   display: inline-flex !important;
   align-items: center;
@@ -1179,7 +1192,7 @@
   width: auto !important;
   background: rgba(74,144,226,.15) !important;
   border: 1px solid rgba(74,144,226,.45) !important;
-  color: var(--amfa-blue) !important;
+  color: var(--amfa-dry-btn) !important;
   transition: background .2s, border-color .2s;
 }
 .amfa-note .amfa-inline button:hover {
@@ -1187,7 +1200,6 @@
   border-color: rgba(74,144,226,.65) !important;
 }
 
-/* stat cards row */
 .amfa-cards {
   display: grid;
   grid-template-columns: repeat(4, 1fr);
@@ -1195,7 +1207,6 @@
   margin-bottom: 14px;
 }
 @media (max-width: 640px) { .amfa-cards { grid-template-columns: repeat(2, 1fr); } }
-/* opaque, not a veil over whatever the page is: the text tokens need the surface they were picked for */
 .amfa-cardx {
   background: var(--amfa-panel-bg);
   border: 1px solid var(--amfa-c-border);
@@ -1207,7 +1218,6 @@
 .amfa-cardx b .amfa-frac { font-size: 13px; opacity: .5; font-weight: 500; }
 .amfa-cardx b.amfa-warn { color: var(--amfa-accent); }
 
-/* per-user enrolment rows */
 .amfa-user-row {
   display: flex;
   align-items: center;
@@ -1241,16 +1251,14 @@
   font-weight: 600;
   flex-shrink: 0;
 }
-.amfa-badge.enrolled { background: rgba(76,175,80,.15);  color: var(--amfa-green); }
-.amfa-badge.pending  { background: rgba(244,125,66,.15); color: var(--amfa-accent); }
-.amfa-badge.locked   { background: rgba(224,82,82,.15);  color: #e05252; }
-.amfa-badge.none     { background: rgba(128,128,128,.15); color: var(--amfa-c-text-muted); }
-.amfa-light .amfa-badge.locked { color: #c62828; }
+.amfa-badge.amfa-enrolled { background: rgba(76,175,80,.15);  color: var(--amfa-green); }
+.amfa-badge.amfa-pending  { background: rgba(244,125,66,.15); color: var(--amfa-accent); }
+.amfa-badge.amfa-locked   { background: rgba(224,82,82,.15);  color: #e05252; }
+.amfa-badge.amfa-none     { background: rgba(128,128,128,.15); color: var(--amfa-c-text-muted); }
+.amfa-light .amfa-badge.amfa-locked { color: #c62828; }
 
-/* per-user action buttons */
 .amfa-user-btns { display: inline-flex; gap: 6px; flex-wrap: wrap; }
 
-/* codes and bypass link output */
 .amfa-codes {
   font-family: 'JetBrains Mono', Consolas, monospace;
   font-size: 12.5px;
@@ -1262,10 +1270,9 @@
   columns: 2;
 }
 .amfa-light .amfa-codes { background: rgba(0,0,0,.05); }
-.amfa-codes.single { columns: 1; user-select: all; word-break: break-all; }
+.amfa-codes.amfa-single { columns: 1; user-select: all; word-break: break-all; }
 .amfa-codes div { padding: 2px 0; }
 
-/* full-width textarea for the trusted-LAN list */
 .aegis-mfa-settings textarea.amfa-input {
   appearance: none;
   width: 100%;
@@ -1286,7 +1293,6 @@
 .aegis-mfa-settings textarea.amfa-input:hover  { border-color: var(--amfa-ctrl-hover); }
 .aegis-mfa-settings textarea.amfa-input:focus  { border-color: var(--amfa-accent); }
 
-/* small number input for grace days */
 .aegis-mfa-settings input.amfa-input--num {
   appearance: none;
   -moz-appearance: textfield;
@@ -1306,7 +1312,6 @@
 .aegis-mfa-settings input.amfa-input--num:hover { border-color: var(--amfa-ctrl-hover); }
 .aegis-mfa-settings input.amfa-input--num:focus { border-color: var(--amfa-accent); }
 
-/* recovery help block */
 .amfa-recovery-note {
   font-size: 11.5px;
   color: var(--amfa-c-text-mid);
@@ -1322,7 +1327,6 @@
 }
 .amfa-light .amfa-recovery-note code { background: rgba(0,0,0,.06); }
 
-/* lockout history */
 .amfa-lk {
   width: 100%;
   border-collapse: collapse;
@@ -1350,7 +1354,6 @@
   font-family: 'JetBrains Mono', Consolas, monospace;
   font-size: 12px;
 }
-/* own box, a bare .warn picks up unraid's yellow highlight */
 .amfa-lk-left {
   display: inline-block;
   padding: 2px 8px;
@@ -1372,7 +1375,6 @@
   background: var(--amfa-row-even);
 }
 
-/* backup code re-issue, mirrors step 3 of the enrolment wizard */
 .amfa-regen {
   background: var(--amfa-panel-bg);
   border: 1px solid var(--amfa-accent-border);
@@ -1402,7 +1404,6 @@
   cursor: pointer;
   font-size: 11.5px;
   font-weight: 500;
-  /* unraid's global button rules already won here once, hence the important */
   text-transform: none !important;
   letter-spacing: normal !important;
   color: var(--amfa-accent);
@@ -1427,8 +1428,6 @@
   color: var(--amfa-c-text-muted);
   margin: 0 0 5px;
 }
-/* scoped and !important like .amfa-input: Unraid's own input[type=text] rule is more specific than a bare
-   class and otherwise turns this into a full-width underline */
 .aegis-mfa-settings .amfa-regen-input {
   appearance: none !important;
   -webkit-appearance: none !important;
@@ -1453,7 +1452,6 @@
 .aegis-mfa-settings .amfa-regen-input:focus { outline: none !important; border-color: var(--amfa-accent) !important; }
 .amfa-regen-btns { display: flex; gap: 8px; margin-top: 12px; }
 
-/* per-user second-factor chips (TOTP + passkeys), a full-width second line inside the account card */
 .amfa-factors-row {
   display: flex;
   flex-wrap: wrap;
@@ -1476,14 +1474,14 @@
   font-size: 11px;
 }
 .amfa-pk-chip .fa-key { color: var(--amfa-blue); }
-/* scoped so it outranks `.aegis-mfa-settings button { width: auto }`, and resets Unraid's own button box
-   (margin, min sizes, line-height) that otherwise makes this chip twice as tall as the others */
-.aegis-mfa-settings .amfa-pk-remove {
+.aegis-mfa-settings .amfa-pk-remove,
+.aegis-mfa-settings .amfa-pk-edit {
   display: inline-flex !important;
   align-items: center;
   justify-content: center;
   width: 16px !important; height: 16px !important;
   min-width: 0 !important; min-height: 0 !important;
+  max-width: none !important;
   margin: 0 !important;
   line-height: 1 !important;
   letter-spacing: 0 !important;
@@ -1496,6 +1494,7 @@
   font-size: 10px !important;
 }
 .aegis-mfa-settings .amfa-pk-remove:hover { color: #e05252 !important; }
+.aegis-mfa-settings .amfa-pk-edit:hover { color: var(--amfa-accent) !important; }
 .amfa-pk-add {
   display: inline-flex !important;
   align-items: center;
@@ -1511,7 +1510,6 @@
 .amfa-pk-add:hover { border-color: var(--amfa-accent) !important; color: var(--amfa-accent) !important; }
 .amfa-pk-add:disabled { opacity: .5; cursor: not-allowed; }
 
-/* Add an authenticator app: QR + manual secret, shown while a totp-add is pending confirmation */
 .amfa-totp-add-row { display: flex; align-items: center; gap: 16px; flex-wrap: wrap; margin-bottom: 12px; }
 .amfa-qr-mini { flex-shrink: 0; width: 120px; height: 120px; background: #fff; border: 1px solid var(--amfa-ctrl-border); padding: 6px; }
 .amfa-qr-mini svg { width: 100%; height: 100%; display: block; }

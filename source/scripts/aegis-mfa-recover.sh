@@ -5,27 +5,18 @@
 # License: GPLv3
 # =========================================================================
 
-# last-resort recovery, pure bash, no PHP.
-# for when the login is broken and even aegis-mfa disable will not run.
-#
-#   bash /boot/config/plugins/aegis.mfa/recover.sh
-#
-# Restores the backups byte-for-byte (or sed-strips the hooks), then drops
-# DISABLE.flag so the plugin stays off after a reboot. Never touches secrets
-# or settings, re-enable later from the settings page.
-
 set -u
 
 EMHTTP="/usr/local/emhttp"
 FLASH="/boot/config/plugins/aegis.mfa"
 AUTH="${EMHTTP}/auth-request.php"
 LOGIN="${EMHTTP}/webGui/include/.login.php"
+SESSIONS="/var/lib/php"
 BEGIN="// AEGIS_MFA_HOOK_BEGIN"
 END="// AEGIS_MFA_HOOK_END"
 
 say() { printf '%s\n' "$*"; }
 
-# restore one file: prefer the backup, fall back to sed-stripping, verify no marker remains
 restore_one() {
     local f="$1" bak="$1.aegis-bak"
 
@@ -42,12 +33,9 @@ restore_one() {
             say "  $f: FAILED to restore from backup"
             return 1
         fi
-    elif grep -q "AEGIS_MFA_HOOK_BEGIN" "$f" 2>/dev/null; then
-        # no backup, markers present: delete the block including both marker lines.
-        # the markers contain //, so the sed range uses \|...\| delimiters
+    elif grep -Eq "AEGIS_MFA_(HOOK|HOLD)_BEGIN" "$f" 2>/dev/null; then
         local tmp="${f}.aegis-recover"
-        if sed '\|AEGIS_MFA_HOOK_BEGIN|,\|AEGIS_MFA_HOOK_END|d' "$f" > "$tmp" 2>/dev/null && [[ -s "$tmp" ]]; then
-            # write in place via cat to keep mode and owner
+        if sed -e '\|AEGIS_MFA_HOOK_BEGIN|,\|AEGIS_MFA_HOOK_END|d' -e '\|AEGIS_MFA_HOLD_BEGIN|,\|AEGIS_MFA_HOLD_END|d' "$f" > "$tmp" 2>/dev/null && [[ -s "$tmp" ]]; then
             if cat "$tmp" > "$f"; then
                 rm -f "$tmp"
                 say "  $f: hook stripped in place"
@@ -66,7 +54,7 @@ restore_one() {
         return 0
     fi
 
-    if grep -q "AEGIS_MFA_HOOK_BEGIN" "$f" 2>/dev/null; then
+    if grep -Eq "AEGIS_MFA_(HOOK|HOLD)_BEGIN" "$f" 2>/dev/null; then
         say "  $f: WARNING, a marker still remains, check the file by hand"
         return 1
     fi
@@ -80,18 +68,25 @@ rc=0
 restore_one "$AUTH"  || rc=1
 restore_one "$LOGIN" || rc=1
 
-# disable the plugin so a reboot does not re-apply the hook
+released=0
+for s in "$SESSIONS"/sess_*; do
+    [[ -f "$s" && ! -L "$s" ]] || continue
+    grep -q "amfa_onhold" "$s" 2>/dev/null || continue
+    grep -q "unraid_user" "$s" 2>/dev/null && continue
+    if sed -i 's/amfa_onhold/unraid_user/g' "$s" 2>/dev/null; then
+        released=$((released + 1))
+    fi
+done
+if [[ $released -gt 0 ]]; then
+    say "  $released session(s) waiting for a code were let through"
+fi
+
 if mkdir -p "$FLASH" 2>/dev/null && : > "$FLASH/DISABLE.flag" 2>/dev/null; then
     say "  DISABLE.flag set, MFA will stay off after reboot"
 else
     say "  WARNING, could not write DISABLE.flag at $FLASH"
     rc=1
 fi
-
-# best-effort opcache clear if a working php is around, the files on disk are already fixed
-for p in /usr/bin/php /usr/local/bin/php; do
-    [[ -x "$p" ]] && "$p" -r 'function_exists("opcache_reset") && opcache_reset();' >/dev/null 2>&1 && break
-done
 
 say "------------------"
 if [[ $rc -eq 0 ]]; then
@@ -101,6 +96,7 @@ else
     say "Finished with warnings. If the login is still broken, the two files are:"
     say "  $AUTH"
     say "  $LOGIN"
-    say "Remove any block between $BEGIN and $END by hand, then reboot."
+    say "Remove any block between $BEGIN and $END by hand, and any between"
+    say "// AEGIS_MFA_HOLD_BEGIN and // AEGIS_MFA_HOLD_END, then reboot."
 fi
 exit $rc

@@ -7,8 +7,6 @@
 
 require_once __DIR__ . '/strict.php';
 
-// QR matrices, cross-checked by qr_decode.py. run: php tests/qr.test.php
-
 require __DIR__ . '/../source/include/AegisMfaQr.php';
 require __DIR__ . '/../source/include/AegisMfaTotp.php';
 
@@ -59,9 +57,9 @@ $dump = [
 ];
 @file_put_contents(sys_get_temp_dir() . '/aegis_qr_dump.json', json_encode($dump));
 
-// the vendored library ends in E_USER_ERROR past its capacity table, which no try/catch holds
-t('over capacity returns empty', aegis_qr_encode(str_repeat('A', aegis_qr_max_bytes() + 1)) === []);
-t('at capacity still encodes',   count(aegis_qr_encode(str_repeat('A', aegis_qr_max_bytes()))) > 0);
+t('over capacity returns empty', aegis_qr_encode(str_repeat('a', aegis_qr_max_bytes() + 1)) === []);
+t('at capacity still encodes',   count(aegis_qr_encode(str_repeat('a', aegis_qr_max_bytes()))) > 0);
+t('capacity is counted in bytes', aegis_qr_max_bytes() === QRUtil::getMaxLength(count(QRUtil::$QR_MAX_LENGTH), QR_MODE_8BIT_BYTE, QR_ERROR_CORRECT_LEVEL_M));
 t('empty input returns empty',   aegis_qr_encode('') === []);
 t('empty matrix gives no svg',   aegis_qr_svg([]) === '');
 t('null bytes survive',          count(aegis_qr_encode("a\x00b")) === 21);

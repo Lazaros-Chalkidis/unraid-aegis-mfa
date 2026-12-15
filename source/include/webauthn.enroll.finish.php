@@ -5,9 +5,6 @@
    License: GPLv3
    ========================================================================= */
 
-// finishes a WebAuthn registration ceremony, routed by session state, never by anything the client claims
-// in-progress wizard enrolment goes to aegis_mfa_verify_enrollment_passkey, an already-verified session adding a passkey goes to aegis_mfa_add_passkey
-
 require_once '/usr/local/emhttp/plugins/aegis.mfa/include/AegisMfaEnroll.php';
 require_once '/usr/local/emhttp/plugins/aegis.mfa/include/AegisMfaAdmin.php';
 
@@ -42,7 +39,7 @@ if ($state !== null && ($state['method'] ?? '') === 'passkey' && ($state['user']
 }
 
 if (aegis_mfa_session_verified()) {
-    $label = is_string($body['label'] ?? null) && trim((string)$body['label']) !== '' ? (string)$body['label'] : 'Passkey';
+    $label = is_string($body['label'] ?? null) ? $body['label'] : '';
     echo json_encode(aegis_mfa_add_passkey($user, $cred, $origin, $label));
     exit;
 }

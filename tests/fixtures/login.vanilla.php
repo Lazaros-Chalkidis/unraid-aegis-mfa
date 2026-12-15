@@ -30,7 +30,9 @@ function readFromFile($file): string
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     try {
         // ... validate credentials ...
+        $_SESSION['unraid_login'] = time();
         $_SESSION['unraid_user'] = $username;
+        session_regenerate_id(true);
         session_write_close();
         my_logger("Successful login user {$username} from {$remote_addr}");
 

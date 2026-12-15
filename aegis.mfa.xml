@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <Plugin>
   <Name>Aegis MFA</Name>
-  <Overview><![CDATA[Two-factor authentication for the Unraid webGUI.]]></Overview>
+  <Overview><![CDATA[Two-factor authentication for the Unraid webGUI. After your password, enter a 6-digit code from any authenticator app, or confirm with a passkey.]]></Overview>
   <PluginURL>https://raw.githubusercontent.com/Lazaros-Chalkidis/unraid-aegis-mfa/main/aegis.mfa.plg</PluginURL>
   <PluginAuthor>Lazaros Chalkidis</PluginAuthor>
   <Support>https://github.com/Lazaros-Chalkidis/unraid-aegis-mfa/issues</Support>
@@ -11,10 +11,11 @@
   <MinVer>7.3.1</MinVer>
   <Icon>https://raw.githubusercontent.com/Lazaros-Chalkidis/unraid-aegis-mfa/main/aegismfaplugin.svg</Icon>
   <License>GPL v3</License>
-  <Screenshot>https://raw.githubusercontent.com/Lazaros-Chalkidis/unraid-aegis-mfa/main/screenshots/setup1.png</Screenshot>
-  <Screenshot>https://raw.githubusercontent.com/Lazaros-Chalkidis/unraid-aegis-mfa/main/screenshots/setup2.png</Screenshot>
-  <Screenshot>https://raw.githubusercontent.com/Lazaros-Chalkidis/unraid-aegis-mfa/main/screenshots/setup3.png</Screenshot>
-  <Screenshot>https://raw.githubusercontent.com/Lazaros-Chalkidis/unraid-aegis-mfa/main/screenshots/setup4.png</Screenshot>
-  <Screenshot>https://raw.githubusercontent.com/Lazaros-Chalkidis/unraid-aegis-mfa/main/screenshots/setup5.png</Screenshot>
+  <Screenshot>https://raw.githubusercontent.com/Lazaros-Chalkidis/unraid-aegis-mfa/main/screenshots/login-code-prompt.png</Screenshot>
   <Screenshot>https://raw.githubusercontent.com/Lazaros-Chalkidis/unraid-aegis-mfa/main/screenshots/settings.png</Screenshot>
+  <Screenshot>https://raw.githubusercontent.com/Lazaros-Chalkidis/unraid-aegis-mfa/main/screenshots/setup-method.png</Screenshot>
+  <Screenshot>https://raw.githubusercontent.com/Lazaros-Chalkidis/unraid-aegis-mfa/main/screenshots/setup-scan.png</Screenshot>
+  <Screenshot>https://raw.githubusercontent.com/Lazaros-Chalkidis/unraid-aegis-mfa/main/screenshots/setup-backup-codes.png</Screenshot>
+  <Screenshot>https://raw.githubusercontent.com/Lazaros-Chalkidis/unraid-aegis-mfa/main/screenshots/setup-passkey.png</Screenshot>
+  <Screenshot>https://raw.githubusercontent.com/Lazaros-Chalkidis/unraid-aegis-mfa/main/screenshots/login-locked-out.png</Screenshot>
 </Plugin>

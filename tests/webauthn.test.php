@@ -7,12 +7,11 @@
 
 require_once __DIR__ . '/strict.php';
 
-// CBOR decode, COSE/ES256 verification, full registration/assertion ceremonies. run: php tests/webauthn.test.php
-
 $work = sys_get_temp_dir() . '/aegis-mfa-webauthn-' . getmypid();
 @mkdir($work . '/flash', 0700, true);
 define('AEGIS_MFA_FLASH_DIR', $work . '/flash');
 define('AEGIS_MFA_STATE_DIR', $work . '/state');
+define('AEGIS_MFA_SESSION_DIR', $work);
 ini_set('session.save_path', $work);
 
 require __DIR__ . '/../source/include/AegisMfaWebauthn.php';
@@ -25,8 +24,6 @@ function t(string $name, bool $ok): void {
     echo "FAIL  $name\n";
 }
 
-// a tiny CBOR encoder, test-only: the plugin only ever decodes, this just builds fixtures
-
 function cbor_head(int $major, int $n): string {
     if ($n < 24)     return chr(($major << 5) | $n);
     if ($n < 256)    return chr(($major << 5) | 24) . chr($n);
@@ -34,12 +31,10 @@ function cbor_head(int $major, int $n): string {
     return chr(($major << 5) | 26) . pack('N', $n);
 }
 function cbor_uint(int $n): string { return cbor_head(0, $n); }
-function cbor_negint(int $n): string { return cbor_head(1, -1 - $n); } // $n is the negative number itself
+function cbor_negint(int $n): string { return cbor_head(1, -1 - $n); }
 function cbor_bytes(string $s): string { return cbor_head(2, strlen($s)) . $s; }
 function cbor_text(string $s): string { return cbor_head(3, strlen($s)) . $s; }
 function cbor_map_head(int $n): string { return cbor_head(5, $n); }
-
-// RFC 8949 Appendix A vectors: known-good bytes, independent of anything WebAuthn-specific
 
 t('cbor uint 0',     aegis_cbor_decode(hex2bin('00')) === 0);
 t('cbor uint 10',    aegis_cbor_decode(hex2bin('0a')) === 10);
@@ -72,14 +67,12 @@ t('cbor indefinite length rejected', (function () {
     try { aegis_cbor_decode(hex2bin('5f')); return false; } catch (AegisWebauthnError $e) { return true; }
 })());
 
-// COSE key extraction, restricted to EC2/P-256/ES256
-
 $es256Cose = cbor_map_head(5)
-    . cbor_uint(1)    . cbor_uint(2)               // kty(1) = EC2(2)
-    . cbor_uint(3)    . cbor_negint(-7)             // alg(3) = ES256(-7)
-    . cbor_negint(-1) . cbor_uint(1)                // crv(-1) = P-256(1)
-    . cbor_negint(-2) . cbor_bytes(str_repeat("\x11", 32)) // x
-    . cbor_negint(-3) . cbor_bytes(str_repeat("\x22", 32)); // y
+    . cbor_uint(1)    . cbor_uint(2)
+    . cbor_uint(3)    . cbor_negint(-7)
+    . cbor_negint(-1) . cbor_uint(1)
+    . cbor_negint(-2) . cbor_bytes(str_repeat("\x11", 32))
+    . cbor_negint(-3) . cbor_bytes(str_repeat("\x22", 32));
 $decodedCose = aegis_cbor_decode($es256Cose);
 $ec = aegis_webauthn_cose_ec2_es256($decodedCose);
 t('cose es256 accepted', $ec !== null);
@@ -87,20 +80,18 @@ t('cose es256 x',        $ec['x'] === str_repeat("\x11", 32));
 t('cose es256 y',        $ec['y'] === str_repeat("\x22", 32));
 
 $rs256Cose = cbor_map_head(4)
-    . cbor_uint(1) . cbor_uint(3)      // kty = RSA(3)
-    . cbor_uint(3) . cbor_negint(-257) // alg = RS256(-257)
+    . cbor_uint(1) . cbor_uint(3)
+    . cbor_uint(3) . cbor_negint(-257)
     . cbor_negint(-1) . cbor_bytes(str_repeat("\x01", 32))
     . cbor_negint(-2) . cbor_bytes(str_repeat("\x01", 3));
 t('cose non-ec2 rejected', aegis_webauthn_cose_ec2_es256(aegis_cbor_decode($rs256Cose)) === null);
 
 $wrongCurve = cbor_map_head(5)
     . cbor_uint(1) . cbor_uint(2) . cbor_uint(3) . cbor_negint(-7)
-    . cbor_negint(-1) . cbor_uint(2) // crv = P-384, not P-256
+    . cbor_negint(-1) . cbor_uint(2)
     . cbor_negint(-2) . cbor_bytes(str_repeat("\x11", 32))
     . cbor_negint(-3) . cbor_bytes(str_repeat("\x22", 32));
 t('cose wrong curve rejected', aegis_webauthn_cose_ec2_es256(aegis_cbor_decode($wrongCurve)) === null);
-
-// ES256 sign/verify round trip against a real P-256 keypair, padded to 32 bytes since openssl_pkey_get_details() can drop a leading zero byte
 
 function p256_keypair(): array {
     $key = openssl_pkey_new(['private_key_type' => OPENSSL_KEYTYPE_EC, 'curve_name' => 'prime256v1']);
@@ -121,8 +112,6 @@ t('es256 verify rejects tampered signature', aegis_webauthn_es256_verify($msg, $
 t('es256 verify rejects wrong key', aegis_webauthn_es256_verify($msg, $sig, $otherX, $otherY) === false);
 t('es256 verify rejects short coordinates', aegis_webauthn_es256_verify($msg, $sig, 'short', $ky) === false);
 
-// authData parsing
-
 function build_auth_data(string $rpIdHash, int $flags, int $signCount, ?string $coseKey = null, ?string $credId = null): string {
     $out = $rpIdHash . chr($flags) . pack('N', $signCount);
     if ($coseKey !== null) {
@@ -135,7 +124,7 @@ function build_auth_data(string $rpIdHash, int $flags, int $signCount, ?string $
 $rpId = 'test.example';
 $rpIdHash = hash('sha256', $rpId, true);
 $credId = random_bytes(16);
-$authDataReg = build_auth_data($rpIdHash, 0x41, 0, $es256Cose, $credId); // UP|AT
+$authDataReg = build_auth_data($rpIdHash, 0x41, 0, $es256Cose, $credId);
 $parsed = aegis_webauthn_parse_auth_data($authDataReg);
 t('authData rp id hash', $parsed['rp_id_hash'] === $rpIdHash);
 t('authData up flag', $parsed['up'] === true);
@@ -147,8 +136,6 @@ t('authData cose key present', is_array($parsed['cose_key']));
 t('authData too short rejected', (function () {
     try { aegis_webauthn_parse_auth_data('short'); return false; } catch (AegisWebauthnError $e) { return true; }
 })());
-
-// full registration verification (webauthn.create)
 
 function b64u($s) { return aegis_webauthn_b64url_encode($s); }
 
@@ -184,7 +171,7 @@ t('registration wrong origin rejected', ($regWrongOrigin['ok'] ?? true) === fals
 $regWrongRpId = aegis_webauthn_verify_registration($regCred, $regChallenge, $origin, 'other.example');
 t('registration wrong rp id rejected', ($regWrongRpId['ok'] ?? true) === false);
 
-$noUpAuthData = build_auth_data($rpIdHash, 0x40, 0, $es256Cose, $credId); // AT only, no UP
+$noUpAuthData = build_auth_data($rpIdHash, 0x40, 0, $es256Cose, $credId);
 $noUpAttObj = cbor_map_head(3) . cbor_text('fmt') . cbor_text('none')
     . cbor_text('attStmt') . cbor_map_head(0) . cbor_text('authData') . cbor_bytes($noUpAuthData);
 $noUpCred = $regCred; $noUpCred['response']['attestationObject'] = b64u($noUpAttObj);
@@ -203,10 +190,8 @@ $regRsa = aegis_webauthn_verify_registration($rsaCred, $regChallenge, $origin, $
 t('registration non-ES256 key rejected', ($regRsa['ok'] ?? true) === false);
 t('registration non-ES256 reason', ($regRsa['reason'] ?? '') === 'unsupported_algorithm');
 
-// full assertion verification (webauthn.get), signed for real with the same keypair
-
 $loginChallenge = b64u(random_bytes(32));
-$authDataLogin = build_auth_data($rpIdHash, 0x01, 1); // UP only, no attested credential data (normal for an assertion)
+$authDataLogin = build_auth_data($rpIdHash, 0x01, 1);
 $clientDataLogin = json_encode(['type' => 'webauthn.get', 'challenge' => $loginChallenge, 'origin' => $origin]);
 $signedData = $authDataLogin . hash('sha256', $clientDataLogin, true);
 openssl_sign($signedData, $loginSig, $privKey, OPENSSL_ALGO_SHA256);
@@ -240,7 +225,6 @@ $r = aegis_webauthn_verify_assertion($assertionCred, $replayStored, $loginChalle
 t('assertion non-increasing counter rejected', ($r['ok'] ?? true) === false);
 t('assertion replay reason', ($r['reason'] ?? '') === 'sign_count_replay');
 
-// an authenticator that never uses a counter (both sides report 0) must still be accepted
 $authDataLoginZero = build_auth_data($rpIdHash, 0x01, 0);
 $signedDataZero = $authDataLoginZero . hash('sha256', $clientDataLogin, true);
 openssl_sign($signedDataZero, $sigZero, $privKey, OPENSSL_ALGO_SHA256);
@@ -250,8 +234,6 @@ $assertZero['response']['signature'] = b64u($sigZero);
 $zeroStored = ['public_key' => ['x' => base64_encode($kx), 'y' => base64_encode($ky)], 'sign_count' => 0];
 $r = aegis_webauthn_verify_assertion($assertZero, $zeroStored, $loginChallenge, $origin, $rpId);
 t('assertion zero/zero counter accepted', ($r['ok'] ?? false) === true);
-
-// one-shot session challenges
 
 aegis_mfa_session_ensure();
 $c1 = aegis_webauthn_new_challenge('root', 'register');

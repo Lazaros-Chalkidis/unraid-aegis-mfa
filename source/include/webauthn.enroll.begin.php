@@ -5,8 +5,6 @@
    License: GPLv3
    ========================================================================= */
 
-// begins a WebAuthn registration ceremony, called by both the wizard's passkey step and Settings "Add a passkey"
-
 require_once '/usr/local/emhttp/plugins/aegis.mfa/include/AegisMfaEnroll.php';
 
 header('Content-Type: application/json');

@@ -7,8 +7,6 @@
 
 require_once __DIR__ . '/strict.php';
 
-// locking, config merge, user sync, lockouts. run: php tests/helpers.test.php
-
 if (($argv[1] ?? '') === 'worker') {
     define('AEGIS_MFA_FLASH_DIR', $argv[2]);
     define('AEGIS_MFA_STATE_DIR', $argv[2]);
@@ -21,10 +19,23 @@ if (($argv[1] ?? '') === 'worker') {
     exit(0);
 }
 
+if (($argv[1] ?? '') === 'writer') {
+    define('AEGIS_MFA_FLASH_DIR', $argv[2]);
+    define('AEGIS_MFA_STATE_DIR', $argv[2] . '/state');
+    require __DIR__ . '/../source/include/AegisMfaHelpers.php';
+    for ($i = 1; $i <= (int)$argv[3]; $i++) {
+        aegis_mfa_write_json($argv[2] . '/big.json', ['n' => $i, 'pad' => str_repeat('x', 200000)]);
+    }
+    touch($argv[2] . '/done');
+    exit(0);
+}
+
 $work = sys_get_temp_dir() . '/aegis-mfa-test-' . getmypid();
 @mkdir($work, 0700, true);
 define('AEGIS_MFA_FLASH_DIR', $work . '/flash');
 define('AEGIS_MFA_STATE_DIR', $work . '/state');
+define('AEGIS_MFA_NOTIFY_BIN', $work . '/notify');
+define('AEGIS_MFA_SESSION_DIR', $work);
 ini_set('session.save_path', $work);
 
 require __DIR__ . '/../source/include/AegisMfaHelpers.php';
@@ -43,13 +54,68 @@ t('write ok',          aegis_mfa_write_json($f, ['a' => 1]) === true);
 t('read back',         aegis_mfa_read_json($f) === ['a' => 1]);
 t('update ok',         aegis_mfa_update_json($f, function ($d) { $d['a']++; return $d; }) === true);
 t('update applied',    aegis_mfa_read_json($f)['a'] === 2);
+t('no temp file left', !file_exists($f . '.tmp'));
+
+touch($f, 1000);
+clearstatcache();
+$ino = fileinode($f);
+t('unchanged update reports ok', aegis_mfa_update_json($f, function ($d) { return $d; }) === true);
+t('unchanged write reports ok',  aegis_mfa_write_json($f, ['a' => 2]) === true);
+clearstatcache();
+t('unchanged content is not rewritten', filemtime($f) === 1000 && fileinode($f) === $ino);
+aegis_mfa_write_json($f, ['a' => 3]);
+clearstatcache();
+t('changed content swaps in a new file', filemtime($f) !== 1000 && fileinode($f) !== $ino
+    && aegis_mfa_read_json($f) === ['a' => 3]);
+
 file_put_contents($f, '{broken json');
 t('read corrupt',      aegis_mfa_read_json($f) === null);
-t('update heals',      aegis_mfa_update_json($f, function ($d) { $d['x'] = 9; return $d; }) === true);
-t('healed content',    aegis_mfa_read_json($f) === ['x' => 9]);
+$ran = false;
+aegis_mfa_save_failed('');
+t('update refuses an unreadable flash file', aegis_mfa_update_json($f,
+    function ($d) use (&$ran) { $ran = true; $d['x'] = 9; return $d; }) === false);
+t('refused update never ran',     $ran === false);
+t('refused update left the file', file_get_contents($f) === '{broken json' && !file_exists($f . '.tmp'));
+t('refusal names the file',       aegis_mfa_save_failed() === 't.json');
+foreach (['"text"', '7', 'null', 'true', '{"a":1} trailing'] as $odd) {
+    file_put_contents($f, $odd);
+    t("update refuses content that is not a json object: $odd", aegis_mfa_update_json($f,
+        function ($d) { $d['x'] = 9; return $d; }) === false && file_get_contents($f) === $odd);
+}
+t('write replaces an unreadable file', aegis_mfa_write_json($f, ['x' => 9]) === true
+    && aegis_mfa_read_json($f) === ['x' => 9]);
+file_put_contents($f, " \n");
+t('empty file counts as new', aegis_mfa_update_json($f, function ($d) { $d['y'] = 1; return $d; }) === true
+    && aegis_mfa_read_json($f) === ['y' => 1]);
+aegis_mfa_save_failed('');
+t('no failure reported after good writes', aegis_mfa_update_json($f, function ($d) { return $d; }) === true
+    && aegis_mfa_save_failed() === '');
+clearstatcache();
+$ino = fileinode($f);
+t('an update the caller backs out of reports false', aegis_mfa_update_json($f, function ($d) { return null; }) === false);
+clearstatcache();
+t('backing out is not a failed save', aegis_mfa_save_failed() === '' && fileinode($f) === $ino
+    && aegis_mfa_read_json($f) === ['y' => 1]);
+
+$sf = AEGIS_MFA_STATE_DIR . '/s.json';
+file_put_contents($sf, '{broken json');
+t('state file heals', aegis_mfa_update_json($sf, function ($d) { $d['x'] = 9; return $d; }) === true
+    && aegis_mfa_read_json($sf) === ['x' => 9]);
+file_put_contents($sf, '{broken json');
+t('state file heals without a change too', aegis_mfa_update_json($sf, function ($d) { return $d; }) === true
+    && aegis_mfa_read_json($sf) === []);
+unlink($sf);
+
 t('write bad dir',     aegis_mfa_write_json('/proc/nope/x.json', ['a' => 1]) === false);
+mkdir(AEGIS_MFA_FLASH_DIR . '/d.json');
+t('failed swap leaves no temp file', aegis_mfa_write_json(AEGIS_MFA_FLASH_DIR . '/d.json', ['a' => 1]) === false
+    && !file_exists(AEGIS_MFA_FLASH_DIR . '/d.json.tmp'));
+rmdir(AEGIS_MFA_FLASH_DIR . '/d.json');
 $perm = fileperms($f) & 0777;
 t('mode 0600',         $perm === 0600);
+aegis_mfa_write_json($f, ['z' => 1], 0640);
+clearstatcache();
+t('mode follows the caller', (fileperms($f) & 0777) === 0640);
 
 $cdir = $work . '/conc';
 @mkdir($cdir, 0700, true);
@@ -61,13 +127,26 @@ pclose($p2);
 $counter = aegis_mfa_read_json($cdir . '/counter.json');
 t('flock no lost updates (400)', ($counter['n'] ?? 0) === 400);
 
+$bdir = $work . '/big';
+@mkdir($bdir, 0700, true);
+$w = popen(PHP_BINARY . ' ' . escapeshellarg(__FILE__) . ' writer ' . escapeshellarg($bdir) . ' 150', 'r');
+$reads = 0; $torn = 0;
+while (!is_file($bdir . '/done')) {
+    if (!is_file($bdir . '/big.json')) { usleep(1000); continue; }
+    $d = aegis_mfa_read_json($bdir . '/big.json');
+    $reads++;
+    if (!is_array($d) || strlen((string)($d['pad'] ?? '')) !== 200000) $torn++;
+}
+pclose($w);
+t('a reader never sees a half-written file', $reads > 0 && $torn === 0
+    && (aegis_mfa_read_json($bdir . '/big.json')['n'] ?? 0) === 150);
+
 $cfg = aegis_mfa_config(true);
 t('cfg default disabled',  $cfg['enabled'] === false);
 t('cfg default lockout',   $cfg['lockout']['threshold'] === 5);
 t('cfg default grace',     $cfg['grace_period_days'] === 2);
 t('cfg default history',   $cfg['lockout_history'] === true);
 
-// the shipped file and the code defaults have to agree, or a fresh install differs from an upgrade
 $shipped = json_decode((string)@file_get_contents(__DIR__ . '/../source/config.default.json'), true);
 t('shipped grace matches',   ($shipped['grace_period_days'] ?? null) === $cfg['grace_period_days']);
 t('shipped history matches', ($shipped['lockout_history'] ?? null) === $cfg['lockout_history']);
@@ -125,16 +204,66 @@ aegis_mfa_config(true);
 $_SERVER['REMOTE_ADDR'] = '203.0.113.7';
 $_SERVER['HTTP_X_FORWARDED_FOR'] = '198.51.100.1, 10.0.0.1';
 t('xff ignored by default', aegis_mfa_client_ip() === '203.0.113.7');
+foreach (['a string instead of a list' => '203.0.113.7', 'entries that are not addresses' => [42, null, ['203.0.113.7']]] as $name => $bad) {
+    aegis_mfa_write_json(AEGIS_MFA_FLASH_DIR . '/config.json', ['enabled' => true, 'trusted_proxies' => $bad]);
+    aegis_mfa_config(true);
+    t("trusted_proxies with $name is not honoured", aegis_mfa_client_ip() === '203.0.113.7');
+}
 aegis_mfa_write_json(AEGIS_MFA_FLASH_DIR . '/config.json',
-    ['enabled' => true, 'trusted_proxies' => ['203.0.113.7']]);
+    ['enabled' => true, 'trusted_proxies' => ['203.0.113.7', '203.0.113.8', 'fd00::8'], 'trust_lan' => ['10.0.0.0/24']]);
 aegis_mfa_config(true);
-t('xff honoured from proxy', aegis_mfa_client_ip() === '198.51.100.1');
-$_SERVER['HTTP_X_FORWARDED_FOR'] = 'not-an-ip';
-t('xff invalid falls back',  aegis_mfa_client_ip() === '203.0.113.7');
+foreach ([
+    'one hop'                                    => ['198.51.100.1', '198.51.100.1'],
+    'the hop the proxy added wins'               => ['10.0.0.5, 198.51.100.1', '198.51.100.1'],
+    'no space after the comma'                   => ['10.0.0.5,198.51.100.1', '198.51.100.1'],
+    'a second proxy in the chain is skipped'     => ['198.51.100.1, 203.0.113.8', '198.51.100.1'],
+    'a claim in front of a proxy chain is ignored' => ['10.0.0.5, 198.51.100.1, 203.0.113.8', '198.51.100.1'],
+    'ipv6 client'                                => ['2001:db8::1', '2001:db8::1'],
+    'ipv6 proxy in the chain'                    => ['2001:db8::1, fd00::8', '2001:db8::1'],
+    'only proxies in the header'                 => ['203.0.113.8', '203.0.113.7'],
+    'junk'                                       => ['not-an-ip', '203.0.113.7'],
+    'junk as the last hop'                       => ['198.51.100.1, unknown', '203.0.113.7'],
+    'junk behind a proxy hop'                    => ['unknown, 203.0.113.8', '203.0.113.7'],
+    'a port on the hop'                          => ['198.51.100.1:4711', '203.0.113.7'],
+    'empty header'                               => ['', '203.0.113.7'],
+    'trailing comma'                             => ['198.51.100.1,', '203.0.113.7'],
+] as $name => [$xff, $want]) {
+    $_SERVER['HTTP_X_FORWARDED_FOR'] = $xff;
+    t("xff behind a proxy, $name", aegis_mfa_client_ip() === $want);
+}
+$_SERVER['HTTP_X_FORWARDED_FOR'] = '10.0.0.5, 198.51.100.1';
+t('a claimed trusted address does not make the client trusted', aegis_mfa_ip_trusted(aegis_mfa_client_ip()) === false);
+$_SERVER['HTTP_X_FORWARDED_FOR'] = '198.51.100.1, 10.0.0.5';
+t('a trusted address reported by the proxy does', aegis_mfa_ip_trusted(aegis_mfa_client_ip()) === true);
+unset($_SERVER['HTTP_X_FORWARDED_FOR']);
+t('xff missing behind a proxy', aegis_mfa_client_ip() === '203.0.113.7');
 $_SERVER['REMOTE_ADDR'] = '10.0.0.99';
 $_SERVER['HTTP_X_FORWARDED_FOR'] = '198.51.100.1';
 t('xff from non-proxy ignored', aegis_mfa_client_ip() === '10.0.0.99');
 unset($_SERVER['HTTP_X_FORWARDED_FOR']);
+
+aegis_mfa_write_json(AEGIS_MFA_FLASH_DIR . '/config.json',
+    ['enabled' => true, 'trusted_proxies' => ['10.0.0.2', 'fd00::8'], 'trust_lan' => ['10.0.0.0/24', 'fd00::/64']]);
+aegis_mfa_config(true);
+t('a listed proxy inside a trusted network is not a trusted client', aegis_mfa_ip_trusted('10.0.0.2') === false
+    && aegis_mfa_ip_trusted('fd00::8') === false);
+t('its neighbours still are', aegis_mfa_ip_trusted('10.0.0.3') === true && aegis_mfa_ip_trusted('fd00::9') === true);
+$_SERVER['REMOTE_ADDR'] = '10.0.0.2';
+foreach (['no header' => null, 'an empty header' => '', 'junk in it' => 'unknown', 'only proxies in it' => 'fd00::8, 10.0.0.2'] as $name => $hdr) {
+    unset($_SERVER['HTTP_X_FORWARDED_FOR']);
+    if ($hdr !== null) $_SERVER['HTTP_X_FORWARDED_FOR'] = $hdr;
+    t("a request from that proxy with $name is not trusted", aegis_mfa_client_ip() === '10.0.0.2'
+        && aegis_mfa_ip_trusted(aegis_mfa_client_ip()) === false);
+}
+$_SERVER['HTTP_X_FORWARDED_FOR'] = '10.0.0.5';
+t('a trusted client behind that proxy still is', aegis_mfa_ip_trusted(aegis_mfa_client_ip()) === true);
+$_SERVER['HTTP_X_FORWARDED_FOR'] = '198.51.100.9';
+t('an outside client behind that proxy is not', aegis_mfa_ip_trusted(aegis_mfa_client_ip()) === false);
+unset($_SERVER['HTTP_X_FORWARDED_FOR']);
+aegis_mfa_write_json(AEGIS_MFA_FLASH_DIR . '/config.json',
+    ['enabled' => true, 'trusted_proxies' => ['203.0.113.7', '203.0.113.8', 'fd00::8'], 'trust_lan' => ['10.0.0.0/24']]);
+aegis_mfa_config(true);
+$_SERVER['REMOTE_ADDR'] = '10.0.0.99';
 
 t('session ensure',      aegis_mfa_session_ensure() === true);
 t('session name',        aegis_mfa_session_name() === (ini_get('session.name') ?: 'PHPSESSID'));
@@ -263,7 +392,6 @@ t('prune drops stale',     !isset($d['failures']['192.0.2.1']));
 t('prune keeps fresh',     isset($d['failures']['192.0.2.2']));
 t('prune keeps locked',    isset($d['failures']['192.0.2.3']));
 
-// the day counter is what the Failed today card shows, so a success or a prune must not touch it
 aegis_mfa_write_json(aegis_mfa_lockout_path(), []);
 $day = 1_800_000_000;
 aegis_mfa_record_failure('10.0.0.3', 'root', $day);
@@ -324,8 +452,25 @@ t('sync root pending',     aegis_mfa_user_status('root', 1000) === 'pending');
 $secNow = aegis_mfa_read_json(AEGIS_MFA_FLASH_DIR . '/secrets.json');
 t('sync grace set',        $secNow['users']['root']['grace_until'] === 1000 + 7 * 86400);
 
+$SECRETS = AEGIS_MFA_FLASH_DIR . '/secrets.json';
+touch($SECRETS, 1000);
+clearstatcache();
+$ino = fileinode($SECRETS);
 $r2 = aegis_mfa_sync_users($fixture, 2000);
 t('sync idempotent',       $r2['added'] === [] && $r2['removed'] === []);
+clearstatcache();
+t('sync with nothing new leaves the file alone', filemtime($SECRETS) === 1000 && fileinode($SECRETS) === $ino);
+$good = (string)file_get_contents($SECRETS);
+file_put_contents($SECRETS, substr($good, 0, 40));
+aegis_mfa_save_failed('');
+$rb = aegis_mfa_sync_users($fixture, 2500);
+t('sync does not replace a cut-off file', file_get_contents($SECRETS) === substr($good, 0, 40)
+    && $rb['added'] === [] && aegis_mfa_save_failed() === 'secrets.json');
+t('cut-off file reads as no account',     aegis_mfa_user_status('root', 2500) === 'none');
+t('stored json: unreadable',              aegis_mfa_stored_json($SECRETS) === null);
+t('stored json: missing is empty',        aegis_mfa_stored_json(AEGIS_MFA_FLASH_DIR . '/nope.json') === []);
+file_put_contents($SECRETS, $good);
+t('stored json: readable',                is_array(aegis_mfa_stored_json($SECRETS)['users'] ?? null));
 
 aegis_mfa_update_json(AEGIS_MFA_FLASH_DIR . '/secrets.json', function ($s) {
     $s['users']['root'] = ['status' => 'enrolled', 'secret' => 'GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ'];
@@ -382,7 +527,6 @@ t('trusted list spares absent enrolled', aegis_mfa_user_status('oldenr', 7000) =
 t('trusted list reports kept', in_array('oldenr', $rp['kept'] ?? [], true));
 t('trusted list keeps root', aegis_mfa_user_status('root', 7000) === 'enrolled');
 
-// lockout history
 aegis_mfa_write_json(AEGIS_MFA_FLASH_DIR . '/config.json',
     ['lockout' => ['threshold' => 3, 'window_seconds' => 300, 'lock_seconds' => 900],
      'lockout_history' => true]);
@@ -445,7 +589,6 @@ t('cap holds at 100', count($capped) === 100);
 t('cap keeps the newest', isset($capped['10.1.0.129']) && !isset($capped['10.1.0.0']));
 t('trim sorts newest first', array_key_first($capped) === '10.1.0.129');
 
-// failures map is bounded too, or a flood grows the tmpfs file without limit
 @unlink(aegis_mfa_lockout_path());
 aegis_mfa_update_json(aegis_mfa_lockout_path(), function ($d) {
     for ($i = 0; $i < aegis_mfa_failures_max(); $i++) {
@@ -460,9 +603,252 @@ t('failures capped', count($fl) === aegis_mfa_failures_max());
 t('failures keep the newest', isset($fl['10.9.9.9']));
 t('failures drop the oldest', !isset($fl['10.2.0.0']));
 
+$fill = function (array $over) {
+    @unlink(aegis_mfa_lockout_path());
+    aegis_mfa_update_json(aegis_mfa_lockout_path(), function ($d) use ($over) {
+        for ($i = 0; $i < aegis_mfa_failures_max(); $i++) {
+            $d['failures']["10.2." . intdiv($i, 256) . "." . ($i % 256)] =
+                ['count' => 1, 'first_at' => 100, 'last_at' => 200 + $i] + $over;
+        }
+        return $d;
+    });
+};
+$lockOldest = function (int $until) {
+    aegis_mfa_update_json(aegis_mfa_lockout_path(), function ($d) use ($until) {
+        $d['failures']['10.2.0.0'] = ['count' => 3, 'first_at' => 100, 'last_at' => 100, 'locked_until' => $until];
+        return $d;
+    });
+};
+$fill([]);
+$lockOldest(100000);
+aegis_mfa_record_failure('10.9.9.9', 'root', 99999);
+$fl = aegis_mfa_read_json(aegis_mfa_lockout_path())['failures'];
+t('a locked address is not the one dropped', count($fl) === aegis_mfa_failures_max()
+    && isset($fl['10.2.0.0'], $fl['10.9.9.9']) && !isset($fl['10.2.0.1']) && isset($fl['10.2.0.2']));
+t('the address kept is still locked', aegis_mfa_is_locked('10.2.0.0', 99999));
+
+$fill([]);
+$lockOldest(50000);
+aegis_mfa_record_failure('10.9.9.9', 'root', 99999);
+$fl = aegis_mfa_read_json(aegis_mfa_lockout_path())['failures'];
+t('a lock that ran out is dropped like any other entry', count($fl) === aegis_mfa_failures_max()
+    && !isset($fl['10.2.0.0']) && isset($fl['10.2.0.1'], $fl['10.9.9.9']));
+
+$fill(['locked_until' => 100000]);
+aegis_mfa_record_failure('10.9.9.9', 'root', 99999);
+$fl = aegis_mfa_read_json(aegis_mfa_lockout_path())['failures'];
+t('with every entry locked the new address is still counted', count($fl) === aegis_mfa_failures_max()
+    && ($fl['10.9.9.9']['count'] ?? 0) === 1 && !isset($fl['10.2.0.0']) && isset($fl['10.2.0.1']));
+
+$acct = function () { return aegis_mfa_read_json(aegis_mfa_lockout_path())['accounts'] ?? null; };
+$cfgKeep = (string)file_get_contents(AEGIS_MFA_FLASH_DIR . '/config.json');
+aegis_mfa_write_json(AEGIS_MFA_FLASH_DIR . '/config.json',
+    ['enabled' => true, 'lockout' => ['threshold' => 3, 'window_seconds' => 100, 'lock_seconds' => 60, 'account_threshold' => 6]]);
+aegis_mfa_config(true);
+@unlink(aegis_mfa_lockout_path());
+$left = [];
+foreach (['10.3.0.1', '10.3.0.2', '10.3.0.3'] as $i => $addr) {
+    $left[] = aegis_mfa_record_failure($addr, 'root', 2000 + $i, true);
+    $left[] = aegis_mfa_record_failure($addr, 'root', 2000 + $i, true);
+}
+t('account: attempts left follow the tighter limit', $left === [2, 1, 2, 1, 1, 0]);
+t('account: no address is locked', !aegis_mfa_is_locked('10.3.0.1', 2003) && !aegis_mfa_is_locked('10.3.0.2', 2003)
+    && !aegis_mfa_is_locked('10.3.0.3', 2003));
+t('account: locked for any address', aegis_mfa_lock_remaining('10.3.0.9', 2003, 'root') === 59
+    && aegis_mfa_lock_remaining('', 2003, 'root') === 59);
+t('account: other accounts are not', aegis_mfa_lock_remaining('10.3.0.9', 2003, 'media') === 0
+    && aegis_mfa_lock_remaining('10.3.0.9', 2003) === 0);
+t('account: the lock ends on its own', aegis_mfa_lock_remaining('10.3.0.9', 2062, 'root') === 0);
+aegis_mfa_record_failure('10.3.0.4', 'root', 2010, true);
+t('account: a failure during the lock does not lift it', aegis_mfa_lock_remaining('', 2010, 'root') === 52);
+t('account: counting starts again after the lock', aegis_mfa_record_failure('10.3.0.5', 'root', 2063, true) === 2
+    && ($acct()['root'] ?? null) === ['count' => 1, 'first_at' => 2063]);
+
+@unlink(aegis_mfa_lockout_path());
+for ($i = 1; $i <= 8; $i++) aegis_mfa_record_failure("10.3.1.$i", 'root', 3000);
+t('account: failures without a code are not counted', $acct() === null);
+
+for ($i = 1; $i <= 5; $i++) aegis_mfa_record_failure("10.3.2.$i", 'root', 4000, true);
+t('account: five of six, not locked', ($acct()['root']['count'] ?? 0) === 5 && aegis_mfa_lock_remaining('', 4001, 'root') === 0);
+t('account: the count runs over the lock time', aegis_mfa_record_failure('10.3.2.6', 'root', 4061, true) === 2
+    && ($acct()['root']['count'] ?? 0) === 1 && aegis_mfa_lock_remaining('', 4061, 'root') === 0);
+for ($i = 1; $i <= 5; $i++) aegis_mfa_record_failure("10.3.3.$i", 'root', 4062, true);
+t('account: six inside the lock time lock it', aegis_mfa_lock_remaining('', 4062, 'root') === 60);
+
+aegis_mfa_record_failure('10.3.4.1', 'media', 4062, true);
+aegis_mfa_record_failure('10.3.4.2', 'guest', 3000, true);
+aegis_mfa_prune_lockouts(4100);
+t('prune keeps a locked and a recent account, drops a stale one',
+    array_keys($acct() ?? []) === ['root', 'media']);
+
+t('unlock account: clears the lock', aegis_mfa_unlock_account('root') === true
+    && aegis_mfa_lock_remaining('', 4063, 'root') === 0 && array_keys($acct() ?? []) === ['media']);
+t('unlock account: nothing to clear', aegis_mfa_unlock_account('root') === false && aegis_mfa_unlock_account('') === false);
+
+@unlink(aegis_mfa_lockout_path());
+for ($i = 0; $i < 3; $i++) aegis_mfa_record_failure('10.3.5.1', 'root', 5000, true);
+for ($i = 0; $i < 3; $i++) aegis_mfa_record_failure('10.3.5.2', 'root', 5000, true);
+aegis_mfa_record_failure('10.3.5.3', 'media', 5000, true);
+t('unlock address: account and address both locked before', aegis_mfa_is_locked('10.3.5.1', 5001)
+    && aegis_mfa_lock_remaining('', 5001, 'root') === 59);
+t('unlock address: lifts the account lock of that row', aegis_mfa_unlock_ip('10.3.5.1', 5001) === true
+    && aegis_mfa_lock_remaining('10.3.5.1', 5001, 'root') === 0 && array_keys($acct() ?? []) === ['media']);
+t('unlock address: the other address stays locked', aegis_mfa_is_locked('10.3.5.2', 5001));
+
+foreach ([0, -1, 'x'] as $off) {
+    aegis_mfa_write_json(AEGIS_MFA_FLASH_DIR . '/config.json',
+        ['enabled' => true, 'lockout' => ['threshold' => 3, 'window_seconds' => 100, 'lock_seconds' => 60, 'account_threshold' => $off]]);
+    aegis_mfa_config(true);
+    @unlink(aegis_mfa_lockout_path());
+    $left = [];
+    for ($i = 1; $i <= 30; $i++) $left[] = aegis_mfa_record_failure("10.3.6.$i", 'root', 6000, true);
+    t('account: limit off with ' . json_encode($off), $acct() === null && array_unique($left) === [2]);
+}
+file_put_contents(AEGIS_MFA_FLASH_DIR . '/config.json', $cfgKeep);
+t('account: default limit is 20', aegis_mfa_config(true)['lockout']['account_threshold'] === 20);
+
+$NLOG  = $work . '/notify.log';
+$nlog  = function () use ($NLOG) { return @file($NLOG, FILE_IGNORE_NEW_LINES) ?: []; };
+$nsent = function () use ($nlog) { return array_chunk($nlog(), 8); };
+t('notify: no script, nothing sent', aegis_mfa_notify_bin() === '' && aegis_mfa_notify('s', 't', 'normal') === false);
+file_put_contents(AEGIS_MFA_NOTIFY_BIN, "#!/bin/sh\nprintf '%s\\n' \"\$@\" >> " . escapeshellarg($NLOG) . "\nexit \${AMFA_RC:-0}\n");
+t('notify: a script that cannot run, nothing sent', aegis_mfa_notify_bin() === '' && aegis_mfa_notify('s', 't', 'normal') === false && $nlog() === []);
+chmod(AEGIS_MFA_NOTIFY_BIN, 0755);
+t('notify: script found', aegis_mfa_notify_bin() === AEGIS_MFA_NOTIFY_BIN);
+$hostile = "it's \$(echo RAN) `echo RAN`; echo RAN";
+t('notify: sent with the four fields as they are', aegis_mfa_notify($hostile, 'text "quoted" & more', 'warning') === true
+    && $nlog() === ['-e', 'Aegis MFA', '-s', $hostile, '-d', 'text "quoted" & more', '-i', 'warning']);
+putenv('AMFA_RC=3');
+t('notify: a script that fails counts as not sent', aegis_mfa_notify('s', 't', 'normal') === false);
+putenv('AMFA_RC');
+@unlink($NLOG);
+
+aegis_mfa_write_json(AEGIS_MFA_FLASH_DIR . '/config.json',
+    ['enabled' => true, 'lockout' => ['threshold' => 5, 'window_seconds' => 300, 'lock_seconds' => 900, 'account_threshold' => 20]]);
+aegis_mfa_config(true);
+@unlink(aegis_mfa_lockout_path());
+aegis_mfa_record_failure('10.5.0.1', 'root', 7000, true);
+aegis_mfa_record_failure('10.5.0.5', 'media', 7000, true);
+t('lock notice: sent the first time', aegis_mfa_account_lock_alert('root') === true && count($nsent()) === 1);
+$n = $nsent()[0] ?? [];
+t('lock notice: names the account', ($n[3] ?? '') === 'Aegis MFA locked the sign-in codes for root' && ($n[7] ?? '') === 'alert');
+t('lock notice: numbers from the settings',
+    strpos($n[5] ?? '', '20 wrong codes in 15 minutes, counted across all addresses. ') === 0
+    && strpos($n[5], 'refused for the next 15 minutes,') !== false && strpos($n[5], 'aegis-mfa unlock root ') !== false);
+t('lock notice: once a day for the account', aegis_mfa_account_lock_alert('root') === false && count($nsent()) === 1);
+t('lock notice: another account gets its own', aegis_mfa_account_lock_alert('media') === true && count($nsent()) === 2
+    && $nsent()[1][3] === 'Aegis MFA locked the sign-in codes for media');
+t('lock notice: failed codes today untouched', aegis_mfa_read_json(aegis_mfa_lockout_path())['day']['count'] === 2);
+aegis_mfa_record_failure('10.5.0.6', 'root', 7000 + 86400, true);
+t('lock notice: again on another day', aegis_mfa_account_lock_alert('root') === true && count($nsent()) === 3);
+aegis_mfa_write_json(AEGIS_MFA_FLASH_DIR . '/config.json',
+    ['enabled' => true, 'lockout' => ['threshold' => 5, 'window_seconds' => 300, 'lock_seconds' => 45, 'account_threshold' => 7]]);
+aegis_mfa_config(true);
+@unlink(aegis_mfa_lockout_path());
+t('lock notice: one minute reads as one minute', aegis_mfa_account_lock_alert('root') === true
+    && strpos($nsent()[3][5], '7 wrong codes in 1 minute, counted across all addresses. ') === 0 && strpos($nsent()[3][5], 'the next 1 minute,') !== false);
+chmod(AEGIS_MFA_NOTIFY_BIN, 0644);
+t('lock notice: no script, no error', aegis_mfa_account_lock_alert('media') === false && count($nsent()) === 4);
+chmod(AEGIS_MFA_NOTIFY_BIN, 0755);
+t('lock notice: and the day was not used up', aegis_mfa_account_lock_alert('media') === true && count($nsent()) === 5);
+foreach (['', 'root x', '<b>root</b>', '$(id)', str_repeat('a', 33)] as $junk) {
+    t('lock notice: no notice for the name ' . json_encode($junk), aegis_mfa_account_lock_alert($junk) === false && count($nsent()) === 5);
+}
+t('lock notice: a refused name leaves no mark', array_keys(aegis_mfa_read_json(aegis_mfa_lockout_path())['day']['alerted']) === ['root', 'media']);
+putenv('AMFA_RC=3');
+aegis_mfa_record_failure('10.5.0.7', 'root', 7000 + 3 * 86400, true);
+t('lock notice: a script that fails is reported as not sent', aegis_mfa_account_lock_alert('root') === false && count($nsent()) === 6);
+putenv('AMFA_RC');
+@unlink($NLOG);
+@unlink(aegis_mfa_lockout_path());
+file_put_contents(AEGIS_MFA_FLASH_DIR . '/config.json', $cfgKeep);
+aegis_mfa_config(true);
+
+@unlink(aegis_mfa_lockout_path());
+@unlink(aegis_mfa_history_path());
+for ($i = 0; $i < 3; $i++) aegis_mfa_record_failure('10.0.0.13', 'root', 9500);
+t('unlock rejects junk', aegis_mfa_unlock_ip('not-an-ip') === false);
+t('unlock rejects a path', aegis_mfa_unlock_ip('../../etc/passwd') === false);
+t('unlock of an unknown address is harmless', aegis_mfa_unlock_ip('10.0.0.99', 9600) === true
+    && count(aegis_mfa_lockout_history(9600)) === 1 && aegis_mfa_is_locked('10.0.0.13', 9600));
+t('unlock succeeds', aegis_mfa_unlock_ip('10.0.0.13', 9600) === true);
+t('unlock lifts the lock', !aegis_mfa_is_locked('10.0.0.13', 9600));
+$row = aegis_mfa_lockout_history(9600)[0] ?? [];
+t('unlock keeps the row', ($row['ip'] ?? '') === '10.0.0.13' && ($row['locked_at'] ?? 0) === 9500
+    && ($row['count'] ?? 0) === 3);
+t('unlocked row reads as expired', ($row['remaining'] ?? -1) === 0);
+t('unlock leaves an expired row alone', aegis_mfa_unlock_ip('10.0.0.13', 9700) === true
+    && aegis_mfa_history_ram()['10.0.0.13']['locked_until'] === 9600);
+
+for ($i = 0; $i < 3; $i++) aegis_mfa_record_failure('10.0.0.14', 'root', 9700);
+aegis_mfa_flush_lockout_history();
+@unlink(aegis_mfa_lockout_path());
+$live = array_column(aegis_mfa_lockout_history(9800), 'remaining', 'ip');
+t('flash row still shows a lock after a restart', ($live['10.0.0.14'] ?? 0) > 0);
+t('unlock works on a flash-only row', aegis_mfa_unlock_ip('10.0.0.14', 9800) === true);
+$live = array_column(aegis_mfa_lockout_history(9800), 'remaining', 'ip');
+t('flash-only row kept, expired', ($live['10.0.0.14'] ?? -1) === 0 && count($live) === 2);
+t('unlock reaches the flash with the next flush', aegis_mfa_flush_lockout_history() === true
+    && aegis_mfa_history_disk()['10.0.0.14']['locked_until'] === 9800);
+@unlink(aegis_mfa_lockout_path());
+@unlink(aegis_mfa_history_path());
+
+foreach ([
+    ['https://Tower.Example.COM',     'https://tower.example.com'],
+    ['https://tower.example.com/',    'https://tower.example.com'],
+    ['  https://TOWER.example.com// ', 'https://tower.example.com'],
+    ['https://tower.example.com:8443', 'https://tower.example.com:8443'],
+    ['', ''],
+] as [$in, $want]) {
+    t("origin normalised: '$in'", aegis_mfa_webauthn_normalize_origin($in) === $want);
+}
+foreach ([
+    'https://tower.example.com'         => true,
+    'https://tower.example.com:8443'    => true,
+    'HTTPS://Tower.Example.COM'         => true,
+    ' https://tower.example.com '       => true,
+    'https://tower'                     => true,
+    'https://my_tower.lan'              => true,
+    'https://192.168.1.10'              => true,
+    'https://[fd00::1]:8443'            => true,
+    'https://xn--mnchen-3ya.example'    => true,
+    'https://user:pw@tower.example.com' => false,
+    'https://user@tower.example.com'    => false,
+    'https://tower.example.com?x=1'     => false,
+    'https://tower.example.com#top'     => false,
+    'https://tower.example.com/'        => false,
+    'https://tower.example.com/path'    => false,
+    'https://tower.example.com\\x'      => false,
+    'https://tower.example.com:'        => false,
+    'https://tower.example.com:123456'  => false,
+    'https://tower example.com'         => false,
+    "https://tower.example.com\nx"      => false,
+    'https://münchen.example'           => false,
+    'https://.example.com'              => false,
+    'https://[fd00::1'                  => false,
+    'https://'                          => false,
+    'http://tower.example.com'          => false,
+    'tower.example.com'                 => false,
+    ''                                  => false,
+] as $in => $want) {
+    t('passkey address ' . ($want ? 'accepted' : 'refused') . ': ' . json_encode($in), aegis_mfa_webauthn_valid_origin($in) === $want);
+}
+aegis_mfa_update_json(AEGIS_MFA_FLASH_DIR . '/config.json',
+    function ($c) { $c['webauthn_rp_origin'] = 'https://Tower.Example.COM/'; return $c; });
+aegis_mfa_config(true);
+t('saved mixed-case origin reads lowercase', aegis_mfa_webauthn_rp_origin() === 'https://tower.example.com');
+t('rp id from a mixed-case origin is lowercase', aegis_mfa_webauthn_rp_id() === 'tower.example.com');
+$keepServer = $_SERVER;
+$_SERVER['HTTPS'] = 'on';
+$_SERVER['HTTP_HOST'] = 'Tower.Example.com';
+t('mixed-case origin still matches the request', aegis_mfa_webauthn_available() === true);
+$_SERVER = $keepServer;
+aegis_mfa_update_json(AEGIS_MFA_FLASH_DIR . '/config.json',
+    function ($c) { unset($c['webauthn_rp_origin']); return $c; });
+aegis_mfa_config(true);
+
 t('server name never empty', aegis_mfa_server_name() !== '');
 
-// the challenge page renders for browsers asking for a page, never for a poller
 $keep = $_SERVER;
 foreach ([
     ['document', null, 'GET',  true,  'navigation'],
@@ -481,7 +867,6 @@ foreach ([
 }
 $_SERVER = $keep;
 
-// the history file lives on the flash and can come back truncated or half-written
 foreach ([
     'scalar rows'   => ['version' => 1, 'entries' => ['1.1.1.1' => 'x', '2.2.2.2' => 'y']],
     'entries scalar'=> ['version' => 1, 'entries' => 'nonsense'],
@@ -499,9 +884,15 @@ foreach ([
 }
 file_put_contents(aegis_mfa_history_path(), '{"entries":{"1.1.1.1":');
 t('truncated history reads empty', aegis_mfa_history_disk() === []);
+aegis_mfa_save_failed('');
+aegis_mfa_clear_lockout_history(2000);
+t('clear replaces a truncated history file', aegis_mfa_stored_json(aegis_mfa_history_path()) === []
+    && aegis_mfa_save_failed() === '');
+file_put_contents(aegis_mfa_history_path(), '{"entries":{"1.1.1.1":');
+t('delete replaces a truncated history file', aegis_mfa_forget_lockout('1.1.1.1') === true
+    && aegis_mfa_stored_json(aegis_mfa_history_path()) === [] && aegis_mfa_save_failed() === '');
 @unlink(aegis_mfa_history_path());
 
-// theme: emhttp global wins, then the user file, then the shipped defaults
 file_put_contents($cdir . '/dynamix.cfg', "[display]\ntheme=\"azure\"\n");
 file_put_contents($cdir . '/default.cfg', "[display]\ntheme=\"white\"\n");
 define('AEGIS_MFA_DYNAMIX_CFG', $cdir . '/dynamix.cfg');
@@ -525,6 +916,21 @@ t('white is light', aegis_mfa_theme_is_light('white') === true);
 t('azure is light', aegis_mfa_theme_is_light('azure') === true);
 t('black is dark',  aegis_mfa_theme_is_light('black') === false);
 t('gray is dark',   aegis_mfa_theme_is_light('gray') === false);
+
+$cfgP = AEGIS_MFA_FLASH_DIR . '/config.json';
+$secP = AEGIS_MFA_FLASH_DIR . '/secrets.json';
+file_put_contents($cfgP, '{}');
+@unlink($secP);
+t('a readable file and a missing one are not listed', aegis_mfa_unreadable() === []);
+file_put_contents($secP, '');
+t('an empty file is not listed', aegis_mfa_unreadable() === []);
+file_put_contents($secP, '{"users":');
+t('a cut-off enrolment file is listed', aegis_mfa_unreadable() === ['secrets.json']);
+file_put_contents($cfgP, "\xEF\xBB\xBF{}");
+t('a settings file saved with a byte order mark is listed too', aegis_mfa_unreadable() === ['config.json', 'secrets.json']);
+file_put_contents($cfgP, '{"enabled": true,}');
+file_put_contents($secP, '{}');
+t('a trailing comma makes the settings file unreadable', aegis_mfa_unreadable() === ['config.json']);
 
 echo "\nhelpers.test.php: {$pass} passed, {$fail} failed\n";
 

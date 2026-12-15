@@ -7,7 +7,6 @@
 
 require_once '/usr/local/emhttp/plugins/aegis.mfa/include/AegisMfaEnroll.php';
 
-// reached through the 401 redirect, so a background request lands here too
 if (!aegis_mfa_request_wants_page()) {
     http_response_code(401);
     exit;
@@ -18,7 +17,7 @@ $amfaError = '';
 $amfaLockSeconds = 0;
 
 $amfaStart = isset($start_page) && is_string($start_page) ? $start_page : 'Dashboard';
-$amfaStart = preg_replace('#^[/\\\\]+#', '', $amfaStart);  // runs inside .login.php scope, session already open and $start_page set
+$amfaStart = preg_replace('#^[/\\\\]+#', '', $amfaStart);
 
 $amfaStatus = aegis_mfa_user_status($amfaUser);
 $amfaDry    = !aegis_mfa_enforcing();
@@ -46,11 +45,15 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['aegis_mfa_code'])) {
         }
         if (($res['locked'] ?? false) === true) {
             $amfaLockSeconds = (int)($res['retry_after'] ?? 0);
-            $amfaError = 'Too many attempts. Try again in ' . max(1, (int)ceil($amfaLockSeconds / 60)) . ' min.';
         } else {
             $amfaError = 'Invalid code, ' . (int)($res['remaining'] ?? 0) . ' attempts remaining.';
         }
     }
+}
+
+if ($amfaLockSeconds <= 0) $amfaLockSeconds = aegis_mfa_lock_remaining(aegis_mfa_client_ip(), null, $amfaUser);
+if ($amfaLockSeconds > 0) {
+    $amfaError = 'Too many attempts. Try again in ' . max(1, (int)ceil($amfaLockSeconds / 60)) . ' min.';
 }
 
 $amfaCsrf   = aegis_mfa_csrf_token();
@@ -58,9 +61,10 @@ $amfaUnraidCsrf = (string)(aegis_mfa_var_ini()['csrf_token'] ?? '');
 $amfaTime   = date('H:i:s T');
 $amfaEsc    = fn($s) => htmlspecialchars((string)$s, ENT_QUOTES, 'UTF-8');
 
-$amfaPasskeysOffered = $amfaStatus === 'enrolled'
-    && aegis_mfa_webauthn_available()
-    && aegis_mfa_webauthn_passkeys($amfaUser);
+$amfaHasPasskey = $amfaStatus === 'enrolled' && aegis_mfa_webauthn_passkeys($amfaUser);
+$amfaPasskeysOffered = $amfaHasPasskey && aegis_mfa_webauthn_available();
+$amfaPasskeyOnly = $amfaHasPasskey && aegis_mfa_get_secret($amfaUser) === null;
+$amfaBackup = $amfaPasskeyOnly || isset($_GET['aegis_mfa_backup']);
 
 require_once '/usr/local/emhttp/plugins/aegis.mfa/include/AegisMfaShell.php';
 
@@ -97,12 +101,24 @@ if ($amfaStatus === 'pending' || $amfaStatus === 'locked') {
 ?>
         <div class="amfa-cols">
             <div class="amfa-main">
+                <?php if (!$amfaBackup): ?>
                 <p class="amfa-sub">Enter the 6-digit code from your authenticator app</p>
+                <?php elseif ($amfaPasskeyOnly && $amfaPasskeysOffered): ?>
+                <p class="amfa-sub">Use your passkey below, or enter one of your backup codes</p>
+                <?php else: ?>
+                <p class="amfa-sub">Enter one of your backup codes</p>
+                <?php endif; ?>
                 <form method="post" autocomplete="off">
                     <input type="hidden" name="aegis_mfa_csrf" value="<?= $amfaEsc($amfaCsrf) ?>">
+                    <?php if (!$amfaBackup): ?>
                     <input class="amfa-code" type="text" name="aegis_mfa_code" inputmode="numeric"
-                           autocomplete="one-time-code" maxlength="11" placeholder="000000"
+                           autocomplete="one-time-code" maxlength="16" placeholder="000000"
                            autofocus <?= $amfaLockSeconds > 0 ? 'disabled' : '' ?>>
+                    <?php else: ?>
+                    <input class="amfa-code" style="letter-spacing: .1em; font-size: 1.5rem;" type="text"
+                           name="aegis_mfa_code" autocomplete="off" maxlength="16" placeholder="xxxxx-xxxxx"
+                           autofocus <?= $amfaLockSeconds > 0 ? 'disabled' : '' ?>>
+                    <?php endif; ?>
                     <button type="submit" class="amfa-btn" <?= $amfaLockSeconds > 0 ? 'disabled' : '' ?>>Verify</button>
                 </form>
                 <?php if ($amfaPasskeysOffered): ?>
@@ -123,24 +139,34 @@ if ($amfaStatus === 'pending' || $amfaStatus === 'locked') {
             </div>
             <div class="amfa-shieldbox"><?= aegis_mfa_shell_shield() ?></div>
         </div>
-        <p class="amfa-hint">You can also enter one of your backup codes (xxxxx-xxxxx).</p>
+        <?php if (!$amfaBackup): ?>
+        <p class="amfa-hint">You can also enter <a href="/login?aegis_mfa_backup=1">one of your backup codes</a> <span class="amfa-nowrap">(xxxxx-xxxxx).</span></p>
+        <?php elseif (!$amfaPasskeyOnly): ?>
+        <p class="amfa-hint">Or go back to <a href="/login">the 6-digit code from your app</a>.</p>
+        <?php elseif (!$amfaPasskeysOffered): ?>
+        <p class="amfa-hint">Your passkey works only at the address it was set up for.</p>
+        <?php endif; ?>
+        <?php if (aegis_mfa_bypass_hash($amfaUser) !== ''): ?>
+        <p class="amfa-hint">A setup link is waiting for this account. Open it now: it only works after the password.</p>
+        <?php endif; ?>
 <?php if ($amfaPasskeysOffered): ?>
 <script>
 <?= aegis_mfa_webauthn_js() ?>
 (function () {
     var btn = document.getElementById('amfaPkBtn');
     var err = document.getElementById('amfaPkErr');
+    var other = <?= aegis_mfa_js($amfaPasskeyOnly ? 'a backup code' : 'your code') ?>;
     if (!btn) return;
     if (!amfaWebauthnSupported()) { btn.parentNode.style.display = 'none'; return; }
     btn.addEventListener('click', function (e) {
         e.preventDefault();
         err.style.display = 'none';
         btn.textContent = 'Waiting for your passkey...';
-        amfaWebauthnLogin('<?= $amfaEsc($amfaCsrf) ?>', '<?= $amfaEsc($amfaUnraidCsrf) ?>', function (fin) {
+        amfaWebauthnLogin(<?= aegis_mfa_js($amfaCsrf) ?>, <?= aegis_mfa_js($amfaUnraidCsrf) ?>, function (fin) {
             window.location.href = fin.redirect || '/';
         }, function (reason) {
             btn.textContent = 'Use a passkey instead';
-            err.textContent = 'Passkey sign-in did not complete (' + reason + '). Try again, or use your code.';
+            err.textContent = 'Passkey sign-in did not complete (' + reason + '). Try again, or use ' + other + '.';
             err.style.display = 'block';
         });
     });

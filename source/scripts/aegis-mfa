@@ -5,38 +5,64 @@
 # License: GPLv3
 # =========================================================================
 
-# CLI for recovery and maintenance from SSH or the local console
-#   aegis-mfa disable            turn MFA off and remove the login patches
-#   aegis-mfa enable             turn MFA on (re-applies patches, keeps settings)
-#   aegis-mfa status             show patch and config state
-#   aegis-mfa reconcile          force a patch reconcile now (what boot/cron do)
-#   aegis-mfa enforce [now|Nh]   end the dry-run now, or (re)start one of N hours
-#   aegis-mfa preflight          readiness report before enabling, live files never touched
 PHP=/usr/bin/php
 INC=/usr/local/emhttp/plugins/aegis.mfa/include
+SAVED="if (aegis_mfa_save_failed() !== '') echo 'Not saved: ' . aegis_mfa_save_failed() . ' could not be read or written. If the file was edited by hand, check that it is still valid JSON.' . PHP_EOL;"
+PATCHES="\$p = aegis_mfa_patch_state(); echo 'login patches: ' . \$p['patched'] . ' of ' . \$p['total'] . ' in place'"
+REPORT="$PATCHES . ((\$r['ok'] ?? false) ? '' : ' (' . (\$r['reason'] ?? 'could not be removed') . ')') . PHP_EOL;
+      echo 'sessions held for a code: ' . (int)\$r['sessions']['held'] . ', released: ' . (int)\$r['sessions']['released'] . PHP_EOL;"
 case "$1" in
   disable)
     $PHP -r "require '$INC/AegisMfaAdmin.php'; require '$INC/AegisMfaInstall.php';
-      aegis_mfa_set_enabled(false); print_r(aegis_mfa_reconcile_patches());"
+      aegis_mfa_set_enabled(false); \$r = aegis_mfa_reconcile_patches(); $REPORT $SAVED"
     echo "MFA disabled. Password-only login is active."
     ;;
   enable)
     $PHP -r "require '$INC/AegisMfaAdmin.php'; require '$INC/AegisMfaInstall.php';
-      aegis_mfa_set_enabled(true);
-      \$s = aegis_mfa_sync_users();
-      print_r(aegis_mfa_reconcile_patches());
-      echo 'users synced, added: ' . count(\$s['added']) . PHP_EOL;"
+      \$r = aegis_mfa_switch_on();
+      if (\$r['flag_removed']) echo 'DISABLE.flag removed from the flash drive.' . PHP_EOL;
+      if (!\$r['ok']) {
+          if (\$r['reason'] !== '') {
+              $PATCHES . ' (' . \$r['reason'] . ')' . PHP_EOL;
+              echo (aegis_mfa_enabled()
+                  ? 'MFA is enabled but the login patches are not active, logins are not protected right now.'
+                  : 'Could not enable: the Unraid login files are not in the expected shape. Nothing was changed and MFA stays off.') . PHP_EOL;
+          } elseif (aegis_mfa_disabled_by_flag()) {
+              echo 'DISABLE.flag could not be removed from the flash drive, MFA stays off.' . PHP_EOL;
+          }
+          $SAVED
+          exit(1);
+      }
+      $REPORT
+      echo 'users synced, added: ' . count(\$r['added']) . PHP_EOL;
+      if (aegis_mfa_enforcing()) {
+          echo 'MFA enabled and enforcing. Enrolled users will see the 2FA challenge on their next login.' . PHP_EOL;
+      } else {
+          echo 'MFA enabled. Dry run until ' . date('Y-m-d H:i', (int)aegis_mfa_config(true)['enforce_after'])
+             . ', enrolled users keep signing in with the password alone until then. aegis-mfa enforce now ends it.' . PHP_EOL;
+      }
+      $SAVED"
     ;;
   status)
-    $PHP -r "require '$INC/AegisMfaInstall.php';
-      echo 'enabled: ' . (aegis_mfa_enabled() ? 'yes' : 'no') . PHP_EOL;
+    $PHP -r "require '$INC/AegisMfaAdmin.php'; require '$INC/AegisMfaInstall.php';
+      foreach (aegis_mfa_unreadable() as \$f) {
+          echo \$f . ': cannot be read as JSON and counts as empty. Fix it or remove it.' . PHP_EOL;
+      }
+      echo 'enabled: ' . (aegis_mfa_enabled() ? 'yes' : (aegis_mfa_disabled_by_flag()
+          ? 'no, DISABLE.flag is on the flash drive (aegis-mfa enable removes it)'
+          : 'no')) . PHP_EOL;
       \$ea = (int)aegis_mfa_config()['enforce_after'];
       echo 'enforcing: ' . (aegis_mfa_enforcing()
           ? 'yes'
           : 'no (dry-run until ' . date('Y-m-d H:i', \$ea) . ')') . PHP_EOL;
-      print_r(aegis_mfa_patch_state());
+      $PATCHES . PHP_EOL;
       \$lan = aegis_mfa_config()['trust_lan'];
       echo 'trusted networks: ' . (\$lan ? implode(', ', \$lan) . '  (these skip the prompt)' : 'none') . PHP_EOL;
+      foreach (aegis_mfa_trust_everyone() as \$c) {
+          echo '  ' . \$c . ' covers every address, so nobody is asked for a code' . PHP_EOL;
+      }
+      \$px = aegis_mfa_config()['trusted_proxies'];
+      echo 'trusted proxies: ' . (\$px ? implode(', ', \$px) : 'none') . PHP_EOL;
       \$sec = aegis_mfa_read_json(aegis_mfa_flash() . '/secrets.json');
       \$users = array_keys(\$sec['users'] ?? []);
       if (!\$users) {
@@ -45,12 +71,45 @@ case "$1" in
           echo '       with the password alone.' . PHP_EOL;
       } else {
           foreach (\$users as \$u) {
-              echo '  user ' . \$u . ': ' . aegis_mfa_user_status(\$u) . PHP_EOL;
+              \$wait = aegis_mfa_lock_remaining('', null, (string)\$u);
+              echo '  user ' . \$u . ': ' . aegis_mfa_user_status(\$u)
+                  . (\$wait > 0 ? ', codes locked for ' . (int)ceil(\$wait / 60) . ' min (aegis-mfa unlock ' . \$u . ')' : '') . PHP_EOL;
           }
       }"
     ;;
   reconcile)
-    $PHP -r "require '$INC/AegisMfaInstall.php'; print_r(aegis_mfa_reconcile_patches());"
+    $PHP -r "require '$INC/AegisMfaInstall.php';
+      \$r = aegis_mfa_reconcile_patches();
+      echo 'enabled: ' . (aegis_mfa_enabled() ? 'yes' : 'no') . PHP_EOL;
+      $REPORT"
+    ;;
+  proxies)
+    $PHP -r "require '$INC/AegisMfaAdmin.php'; require '$INC/AegisMfaInstall.php';
+      \$want = array_values(array_filter(array_map('trim', array_slice(\$argv, 1)), 'strlen'));
+      if (\$want) {
+          \$r = aegis_mfa_set_trusted_proxies(\$want === ['none'] ? [] : \$want);
+          foreach (\$r['rejected'] as \$bad) {
+              echo 'Not an address: ' . json_encode(\$bad, JSON_INVALID_UTF8_SUBSTITUTE | JSON_UNESCAPED_SLASHES) . PHP_EOL;
+          }
+          if (\$r['rejected']) echo 'Nothing was changed.' . PHP_EOL;
+          $SAVED
+          if (!\$r['ok']) exit(1);
+          aegis_mfa_sessions_sync();
+      }
+      \$px = aegis_mfa_config(true)['trusted_proxies'];
+      echo 'trusted proxies: ' . (\$px ? implode(', ', \$px) : 'none') . PHP_EOL;" -- "${@:2}"
+    ;;
+  unlock)
+    $PHP -r "require '$INC/AegisMfaInstall.php';
+      \$u = (string)(\$argv[1] ?? '');
+      if (!aegis_mfa_valid_user(\$u)) {
+          echo 'usage: aegis-mfa unlock <account>' . PHP_EOL;
+          exit(1);
+      }
+      echo aegis_mfa_unlock_account(\$u)
+          ? 'Failed codes for ' . \$u . ' cleared, codes are accepted again.'
+          : 'No failed codes on record for ' . \$u . ', nothing to clear.';
+      echo PHP_EOL;" -- "${@:2}"
     ;;
   users)
     $PHP -r "require '$INC/AegisMfaInstall.php';
@@ -84,9 +143,10 @@ case "$1" in
   enforce)
     case "${2:-now}" in
       now)
-        $PHP -r "require '$INC/AegisMfaAdmin.php';
+        $PHP -r "require '$INC/AegisMfaAdmin.php'; require '$INC/AegisMfaInstall.php';
           aegis_mfa_enforce_now(time() - 1);
-          echo 'Enforcing now. Enrolled users will see the 2FA challenge on their next login.' . PHP_EOL;"
+          aegis_mfa_sessions_sync();
+          echo 'Enforcing now. Enrolled users will see the 2FA challenge on their next login.' . PHP_EOL; $SAVED"
         ;;
       *)
         H="${2%h}"
@@ -97,7 +157,7 @@ case "$1" in
           \$h = (int)'$H';
           aegis_mfa_start_dry_run(\$h);
           echo 'Dry run for ' . \$h . 'h. MFA is enabled but enrolled users keep signing in' . PHP_EOL;
-          echo 'with the password alone until ' . date('Y-m-d H:i', (int)aegis_mfa_config(true)['enforce_after']) . '.' . PHP_EOL;"
+          echo 'with the password alone until ' . date('Y-m-d H:i', (int)aegis_mfa_config(true)['enforce_after']) . '.' . PHP_EOL; $SAVED"
         ;;
     esac
     ;;
@@ -113,5 +173,5 @@ case "$1" in
       exit(\$r['ok'] ? 0 : 1);"
     ;;
   *)
-    echo "usage: aegis-mfa {disable|enable|status|users|enforce [now|Nh]|reconcile|preflight}"; exit 1 ;;
+    echo "usage: aegis-mfa {disable|enable|status|users|enforce [now|Nh]|proxies [none|address ...]|unlock <account>|reconcile|preflight}"; exit 1 ;;
 esac

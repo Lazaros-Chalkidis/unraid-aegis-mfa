@@ -21,8 +21,20 @@ function aegis_mfa_csrf_check(string $token): bool {
     return is_string($have) && $have !== '' && hash_equals($have, $token);
 }
 
-// in-progress secret/codes/passkey live in the session, never on disk - an abandoned wizard leaves no trace
-// $method is 'totp' (default, unchanged behaviour) or 'passkey'
+function aegis_mfa_form_ticket(): string {
+    aegis_mfa_session_ensure();
+    if (empty($_SESSION['aegis_mfa_form']) || !is_string($_SESSION['aegis_mfa_form'])) {
+        $_SESSION['aegis_mfa_form'] = bin2hex(random_bytes(16));
+    }
+    return $_SESSION['aegis_mfa_form'];
+}
+
+function aegis_mfa_form_ticket_use(string $ticket): bool {
+    $have = $_SESSION['aegis_mfa_form'] ?? '';
+    unset($_SESSION['aegis_mfa_form']);
+    return is_string($have) && $have !== '' && hash_equals($have, $ticket);
+}
+
 function aegis_mfa_begin_enrollment(string $user, string $issuer = 'Aegis MFA', ?string $host = null, string $method = 'totp'): array {
     aegis_mfa_session_ensure();
     list($plain, $hashed) = aegis_mfa_generate_backup_codes(10);
@@ -58,12 +70,13 @@ function aegis_mfa_enroll_state(): ?array {
 function aegis_mfa_verify_enrollment_totp(string $code): bool {
     $e = aegis_mfa_enroll_state();
     if ($e === null || empty($e['secret'])) return false;
-    if (!aegis_totp_verify($e['secret'], $code, 1)) return false;
+    $step = aegis_totp_verify_step($e['secret'], $code, 1);
+    if ($step === false) return false;
     $_SESSION['aegis_mfa_enroll']['totp_ok'] = true;
+    $_SESSION['aegis_mfa_enroll']['totp_step'] = $step;
     return true;
 }
 
-// completes the passkey half of the wizard: verifies against this session's challenge, holds the credential until backup-code confirmation commits it
 function aegis_mfa_verify_enrollment_passkey(array $credentialResponse, string $expectedOrigin): array {
     $e = aegis_mfa_enroll_state();
     if ($e === null || ($e['method'] ?? '') !== 'passkey' || empty($e['user'])) {
@@ -87,7 +100,6 @@ function aegis_mfa_verify_enrollment_passkey(array $credentialResponse, string $
     return ['ok' => true];
 }
 
-// only a confirmed enrolment (verified TOTP secret or verified passkey) is written to secrets.json, backup code confirmation required either way
 function aegis_mfa_commit_enrollment(string $backupConfirm): array {
     $e = aegis_mfa_enroll_state();
     if ($e === null || empty($e['user'])) {
@@ -107,10 +119,10 @@ function aegis_mfa_commit_enrollment(string $backupConfirm): array {
         return ['ok' => false, 'reason' => 'no_enrollment'];
     }
 
-    $norm = strtolower(str_replace('-', '', $backupConfirm));
+    $norm = aegis_mfa_backup_code_norm($backupConfirm);
     $usedIndex = -1;
     foreach ($e['backup_plain'] as $i => $code) {
-        if (strtolower(str_replace('-', '', $code)) === $norm) { $usedIndex = $i; break; }
+        if (aegis_mfa_backup_code_norm($code) === $norm) { $usedIndex = $i; break; }
     }
     if ($usedIndex < 0) return ['ok' => false, 'reason' => 'bad_backup_confirm'];
 
@@ -129,7 +141,7 @@ function aegis_mfa_commit_enrollment(string $backupConfirm): array {
                 $rec['algorithm'] = 'SHA1';
                 $rec['digits']    = 6;
                 $rec['period']    = 30;
-                $rec['last_step'] = 0;
+                $rec['last_step'] = (int)($e['totp_step'] ?? 0);
                 $rec['passkeys']  = [];
             } else {
                 $rec['passkeys'] = [$e['passkey_cred']];
@@ -141,11 +153,10 @@ function aegis_mfa_commit_enrollment(string $backupConfirm): array {
     if (!$ok) return ['ok' => false, 'reason' => 'write_failed'];
 
     unset($_SESSION['aegis_mfa_enroll']);
+    aegis_mfa_sessions_end($user);
     return ['ok' => true];
 }
 
-// access rule for setup/registration: a valid bypass token, an already-verified session, or no completed enrolment yet (pending/locked/none)
-// shared by setup.php and the webauthn.* endpoints, so this decision lives in one place, not two that can drift
 function aegis_mfa_setup_access_ok(string $user): bool {
     if ($user === '') return false;
     $tok = $_SESSION['aegis_mfa_token_ok'] ?? null;
@@ -158,14 +169,11 @@ function aegis_mfa_cancel_enrollment(): void {
     unset($_SESSION['aegis_mfa_enroll']);
 }
 
-// lost-authenticator path: one-time token, still requires a password login
 function aegis_mfa_create_bypass_token(string $user, int $ttl = 86400): ?string {
     $token = bin2hex(random_bytes(24));
     $ok = aegis_mfa_update_json(aegis_mfa_flash() . '/secrets.json',
         function ($sec) use ($user, $token, $ttl) {
-            if (!isset($sec['users'][$user]) || !is_array($sec['users'][$user])) {
-                $sec['users'][$user] = ['status' => 'pending'];
-            }
+            if (!is_array($sec['users'][$user] ?? null)) return null;
             $sec['users'][$user]['bypass_hash']  = password_hash($token, PASSWORD_DEFAULT);
             $sec['users'][$user]['bypass_until'] = time() + $ttl;
             if (!isset($sec['version'])) $sec['version'] = 1;
@@ -174,15 +182,17 @@ function aegis_mfa_create_bypass_token(string $user, int $ttl = 86400): ?string 
     return $ok ? $token : null;
 }
 
-function aegis_mfa_consume_bypass_token(string $user, string $token, ?int $now = null): bool {
-    $now = $now ?? time();
+function aegis_mfa_bypass_hash(string $user, ?int $now = null): string {
     $sec = aegis_mfa_read_json(aegis_mfa_flash() . '/secrets.json');
     $u = $sec['users'][$user] ?? null;
-    if (!is_array($u)) return false;
-    $hash  = $u['bypass_hash'] ?? '';
-    $until = (int)($u['bypass_until'] ?? 0);
-    if (!is_string($hash) || $hash === '' || $until < $now) return false;
-    if (!password_verify($token, $hash)) return false;
+    if (!is_array($u)) return '';
+    $hash = $u['bypass_hash'] ?? '';
+    return is_string($hash) && (int)($u['bypass_until'] ?? 0) >= ($now ?? time()) ? $hash : '';
+}
+
+function aegis_mfa_consume_bypass_token(string $user, string $token, ?int $now = null): bool {
+    $hash = aegis_mfa_bypass_hash($user, $now);
+    if ($hash === '' || !password_verify($token, $hash)) return false;
 
     aegis_mfa_update_json(aegis_mfa_flash() . '/secrets.json',
         function ($sec) use ($user) {

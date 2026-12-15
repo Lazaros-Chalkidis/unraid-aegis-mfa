@@ -5,8 +5,6 @@
 # License: GPLv3
 # =========================================================================
 
-# runs every suite. exit 0 = passed or skipped, 1 = a suite failed, 2 = could not run
-
 cd "$(dirname "$(readlink -f "$0" 2>/dev/null || echo "$0")")/.." || exit 2
 
 if ! command -v php >/dev/null 2>&1; then
@@ -23,19 +21,16 @@ for suite in tests/*.test.php; do
     echo
 done
 
-# the QR cross-check needs python3 with OpenCV, missing or broken python is a skip.
-# The probe is explicit, on Windows python3 can be a stub that does nothing
-if python3 -c "import cv2, numpy" >/dev/null 2>&1; then
+if python3 -c "import numpy" >/dev/null 2>&1; then
     echo "### tests/qr_decode.py"
     python3 tests/qr_decode.py
-    [ "$?" -eq 1 ] && fail=1
+    case "$?" in 0|2) ;; *) fail=1 ;; esac
     echo
 else
-    echo "### tests/qr_decode.py - skipped (needs python3 with opencv)"
+    echo "### tests/qr_decode.py - skipped (needs python3 with numpy)"
     echo
 fi
 
-# pure-bash recovery test, php is only needed to build the patched fixtures
 echo "### tests/recover.test.sh"
 bash tests/recover.test.sh
 [ "$?" -eq 0 ] || fail=1
