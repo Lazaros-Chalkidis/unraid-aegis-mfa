@@ -1,7 +1,7 @@
 <?php
 /* ============================================================================
    AEGIS MFA
-   Copyright (C) 2026 Lazaros Chalkidis
+   Copyright (C) 2026-27 Lazaros Chalkidis
    License: GPLv3
    ========================================================================= */
 
@@ -42,8 +42,30 @@ if (($argv[1] ?? '') === 'flashreads') {
     exit(0);
 }
 
-$work = sys_get_temp_dir() . '/aegis-mfa-gate-' . getmypid();
-@mkdir($work, 0700, true);
+if (($argv[1] ?? '') === 'page') {
+    define('AEGIS_MFA_FLASH_DIR', $argv[2] . '/flash');
+    define('AEGIS_MFA_STATE_DIR', $argv[2] . '/state');
+    define('AEGIS_MFA_DYNAMIX_CFG', $argv[2] . '/none');
+    ini_set('session.save_path', $argv[2]);
+    ini_set('session.use_cookies', '0');
+    ini_set('session.use_strict_mode', '0');
+    ini_set('session.cache_limiter', '');
+    require __DIR__ . '/../source/include/AegisMfaEnroll.php';
+    [$_SERVER['REQUEST_METHOD'], $_GET, $_POST] = json_decode($argv[3], true);
+    $_SERVER += ['REMOTE_ADDR' => '203.0.113.60', 'HTTP_SEC_FETCH_DEST' => 'document'];
+    session_id('codepage');
+    session_start();
+    $_SESSION += ['unraid_login' => 1, 'unraid_user' => 'root'];
+    $sent = [];
+    ob_start();
+    register_shutdown_function(function () {
+        echo json_encode([$GLOBALS['sent'], (string)ob_get_clean()]);
+    });
+    require $argv[2] . '/page.php';
+    exit(0);
+}
+
+$work = work_dir('gate');
 define('AEGIS_MFA_FLASH_DIR', $work . '/flash');
 define('AEGIS_MFA_STATE_DIR', $work . '/state');
 define('AEGIS_MFA_NOTIFY_BIN', $work . '/notify');
@@ -749,9 +771,53 @@ $reads = json_decode((string)shell_exec(PHP_BINARY . ' ' . escapeshellarg(__FILE
 t('gate reads the flash for a session without a code', ($reads['plain'][0] ?? null) === false && ($reads['plain'][1] ?? 0) > 0);
 t('gate reads nothing on the flash for a verified session', ($reads['verified'] ?? null) === [true, 0]);
 
+$src = dirname(__DIR__) . '/source';
+$page = function (string $file) use ($work, $src): void {
+    file_put_contents($work . '/page.php', '<?php namespace amfapage; function header(string $h): void { $GLOBALS["sent"][] = $h; } ?>'
+        . str_replace('/usr/local/emhttp/plugins/aegis.mfa', $src, (string)file_get_contents($src . $file)));
+};
+$page('/challenge.view.php');
+@unlink(aegis_mfa_lockout_path());
+$ask = function (string $method, array $get = [], array $post = []) use ($work): array {
+    [$sent, $html] = json_decode((string)shell_exec(PHP_BINARY . ' ' . escapeshellarg(__FILE__) . ' page ' . escapeshellarg($work)
+        . ' ' . escapeshellarg((string)json_encode([$method, $get, $post]))), true) ?: [['no answer'], ''];
+    preg_match('/name="aegis_mfa_csrf" value="(\w+)"/', $html, $tok);
+    preg_match('/<p class="amfa-error">\s*(.*?)\s*<span/s', $html, $err);
+    return [$sent, $err[1] ?? '', $tok[1] ?? '', $html];
+};
+$tries = function (): int {
+    return (int)(aegis_mfa_read_json(aegis_mfa_lockout_path())['failures']['203.0.113.60']['count'] ?? 0);
+};
+[$sent, $err, $tok] = $ask('GET');
+t('code page opens without a message', $sent === [] && $err === '' && strlen($tok) === 64);
+[$sent, $err, , $html] = $ask('POST', [], ['aegis_mfa_csrf' => $tok, 'aegis_mfa_code' => '000000']);
+t('a wrong code is answered with a redirect, not with a page', $sent === ['Location: /login'] && $html === '' && $tries() === 1);
+[$sent, $err] = $ask('GET');
+t('the page after it carries the message', $sent === [] && $err === 'Invalid code, 4 attempts remaining.');
+t('a reload shows the page without it and counts nothing', array_slice($ask('GET'), 0, 2) === [[], ''] && $tries() === 1);
+t('the same on the page for backup codes', $ask('POST', ['aegis_mfa_backup' => '1'], ['aegis_mfa_csrf' => $tok, 'aegis_mfa_code' => 'aaaaa-bbbbb'])[0]
+    === ['Location: /login?aegis_mfa_backup=1'] && $ask('GET', ['aegis_mfa_backup' => '1'])[1] === 'Invalid code, 3 attempts remaining.');
+t('a form that went stale is a redirect too, and no try', $ask('POST', [], ['aegis_mfa_csrf' => 'x', 'aegis_mfa_code' => '000000'])[0] === ['Location: /login']
+    && $ask('GET')[1] === 'Session expired, please try again.' && $tries() === 2);
+for ($i = 3; $i <= 5; $i++) $ask('POST', [], ['aegis_mfa_csrf' => $tok, 'aegis_mfa_code' => '000000']);
+[$sent, $err, , $html] = $ask('GET');
+t('the code that locks leads to the lock', $tries() === 5 && strpos($err, 'Too many attempts. Try again in') === 0
+    && count($sent) === 1 && preg_match('#^Refresh: \d+; url=/login$#', $sent[0]) === 1 && strpos($html, 'autofocus disabled') !== false);
+@unlink(aegis_mfa_lockout_path());
+t('no message is left behind by the lock', $ask('GET')[1] === '');
+$code = aegis_totp_hotp(aegis_totp_b32decode($REF_SECRET), intdiv(time(), 30));
+t('the right code leads to the start page', $ask('POST', [], ['aegis_mfa_csrf' => $tok, 'aegis_mfa_code' => $code])[0] === ['Location: /Dashboard']);
+
+require_once $src . '/include/AegisMfaEnroll.php';
+$page('/include/setup.php');
+foreach (['two days' => [172800, 172800], 'ten minutes' => [600, 3600]] as $left => [$was, $want]) {
+    set_secrets(['users' => ['root' => ['status' => 'pending', 'grace_until' => time() + $was]]]);
+    $link = aegis_mfa_create_bypass_token('root');
+    [$sent, , , $html] = $ask('GET', ['user' => 'root', 'token' => $link]);
+    $rec = aegis_mfa_read_json(AEGIS_MFA_FLASH_DIR . '/secrets.json')['users']['root'];
+    t("a setup link opens the wizard, with $left left", $sent === [] && strpos($html, 'name="aegis_action"') !== false && !isset($rec['bypass_hash'])
+        && abs($rec['grace_until'] - time() - $want) < 30);
+}
+
 echo "\ngate.test.php: {$pass} passed, {$fail} failed\n";
-foreach (glob("$work/flash/*") as $g) @unlink($g);
-foreach (glob("$work/state/*") as $g) @unlink($g);
-foreach (glob("$work/sess_*") as $g) @unlink($g);
-@rmdir("$work/flash"); @rmdir("$work/state"); @rmdir($work);
 exit($fail === 0 ? 0 : 1);

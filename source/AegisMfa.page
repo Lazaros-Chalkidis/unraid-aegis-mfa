@@ -5,7 +5,7 @@ Icon="<svg class='PanelIcon' viewBox='-20 -20 425 461' width='33' height='33' ar
 <?php
 /* ============================================================================
    AEGIS MFA
-   Copyright (C) 2026 Lazaros Chalkidis
+   Copyright (C) 2026-27 Lazaros Chalkidis
    License: GPLv3
    ========================================================================= */
 
@@ -24,13 +24,13 @@ $amfaCsrf = aegis_mfa_csrf_token();
 if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['amfa_action'])
     && !aegis_mfa_csrf_check((string)($_POST['amfa_csrf'] ?? ''))) {
     unset($_POST['amfa_action']);
-    $amfaNotice = 'Session expired, nothing was changed. Reload the page and try again.';
+    $amfaNotice = aegis_mfa_t('Session expired, nothing was changed. Reload the page and try again.');
     $amfaNoticeKind = 'amfa-err';
 }
 if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['amfa_action'])
     && !aegis_mfa_form_ticket_use((string)($_POST['amfa_once'] ?? ''))) {
     unset($_POST['amfa_action']);
-    $amfaNotice = 'That form had already been sent, or this page was out of date. Nothing was changed.';
+    $amfaNotice = aegis_mfa_t('That form had already been sent, or this page was out of date. Nothing was changed.');
     $amfaNoticeKind = 'amfa-warn';
 }
 $amfaOnce = aegis_mfa_form_ticket();
@@ -42,60 +42,59 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['amfa_action'])) {
         case 'toggle':
             if (($_POST['enabled'] ?? '') !== '1') {
                 aegis_mfa_set_enabled(false);
-                aegis_mfa_reconcile_patches();
-                $amfaNotice = 'MFA disabled, login patches removed.';
+                $r = aegis_mfa_reconcile_patches();
+                $amfaNotice = aegis_mfa_t('MFA disabled, login patches removed.');
+                if (!$r['ok']) {
+                    $amfaNotice = aegis_mfa_t('MFA disabled, the login asks for the password alone. Some lines of the plugin are still in the Unraid login files. They do nothing now, and the ten-minute check tries again to take them out.');
+                    $amfaNoticeKind = 'amfa-warn';
+                }
                 break;
             }
             $r = aegis_mfa_switch_on();
             if ($r['ok']) {
-                $amfaNotice = aegis_mfa_enforcing()
-                    ? 'MFA enabled and enforcing straight away, this server already '
-                      . 'finished its dry run. A code is required at the next login.'
-                    : 'MFA enabled. A dry run is running, see the banner below to enforce now.';
-                if ($r['flag_removed']) $amfaNotice .= ' DISABLE.flag was removed from the flash drive.';
+                $amfaNotice = aegis_mfa_t(aegis_mfa_enforcing()
+                    ? 'MFA enabled and enforcing straight away, this server already finished its dry run. A code is required at the next login.'
+                    : 'MFA enabled. A dry run is running, see the banner below to enforce now.');
+                if ($r['flag_removed']) $amfaNotice .= ' ' . aegis_mfa_t('DISABLE.flag was removed from the flash drive.');
                 break;
             }
             $amfaNoticeKind = 'amfa-err';
-            if ($r['reason'] !== '') {
-                $amfaNotice = 'Could not enable: the Unraid login files are not in the expected '
-                            . 'shape (' . $r['reason'] . '). Nothing was changed '
-                            . 'and MFA stays off. This usually means Unraid restructured these files, '
-                            . 'or another plugin has patched them.';
+            if ($r['reason'] === 'plugin_files') {
+                $amfaNotice = aegis_mfa_t('Could not enable: files of the plugin are missing or damaged. Nothing was changed and MFA stays off. A reboot unpacks them again. If it does not help, remove the plugin and install it again, enrolments are kept.');
+            } elseif ($r['reason'] !== '') {
+                $amfaNotice = aegis_mfa_t('Could not enable: the Unraid login files are not in the expected shape ({reason}). Nothing was changed and MFA stays off. This usually means Unraid restructured these files, or another plugin has patched them.', ['reason' => $r['reason']]);
             } elseif (aegis_mfa_disabled_by_flag()) {
-                $amfaNotice = 'DISABLE.flag could not be removed from the flash drive, so MFA stays off.';
+                $amfaNotice = aegis_mfa_t('DISABLE.flag could not be removed from the flash drive, so MFA stays off.');
             }
             break;
 
         case 'enforce_now':
             aegis_mfa_enforce_now();
             aegis_mfa_sessions_sync();
-            $amfaNotice = 'MFA is now enforcing.';
+            $amfaNotice = aegis_mfa_t('MFA is now enforcing.');
             break;
 
         case 'save_lan':
             $lines = preg_split('/[\s,]+/', (string)($_POST['trust_lan'] ?? ''));
             $r = aegis_mfa_set_trust_lan($lines);
             aegis_mfa_sessions_sync();
-            $amfaNotice = 'Trusted LAN saved.';
+            $amfaNotice = aegis_mfa_t('Trusted LAN saved.');
             if ($r['everyone'] || $r['rejected']) {
                 $amfaNoticeKind = 'amfa-warn';
-                $amfaNotice = 'Saved.';
+                $amfaNotice = aegis_mfa_t('Saved.');
                 if ($r['everyone']) {
-                    $amfaNotice = 'Saved, without ' . implode(', ', $r['everyone']) . '. An entry ending in /0 '
-                                . 'covers every address, so nobody would be asked for a code. To stop asking, '
-                                . 'use Disable MFA.';
+                    $amfaNotice = aegis_mfa_t('Saved, without {entries}. An entry ending in /0 covers every address, so nobody would be asked for a code. To stop asking, use Disable MFA.', ['entries' => implode(', ', $r['everyone'])]);
                 }
-                if ($r['rejected']) $amfaNotice .= ' Rejected invalid entries: ' . implode(', ', $r['rejected']);
+                if ($r['rejected']) $amfaNotice .= ' ' . aegis_mfa_t('Rejected invalid entries: {entries}', ['entries' => implode(', ', $r['rejected'])]);
             }
             break;
 
         case 'save_grace':
             $amfaDays = trim((string)($_POST['grace_days'] ?? ''));
             if (ctype_digit($amfaDays) && aegis_mfa_set_grace_days((int)$amfaDays)) {
-                $amfaNotice = 'Grace period saved.';
+                $amfaNotice = aegis_mfa_t('Grace period saved.');
             } else {
-                $amfaNotice = 'Days to enrol takes a whole number from 0 to ' . aegis_mfa_grace_max()
-                            . ', nothing was saved.';
+                $amfaNotice = aegis_mfa_t('Days to enrol takes a whole number from 0 to {max}, nothing was saved.', ['max' => aegis_mfa_grace_max()]);
                 $amfaNoticeKind = 'amfa-err';
             }
             break;
@@ -103,37 +102,35 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['amfa_action'])) {
         case 'regen_codes':
             $amfaNewCodes = aegis_mfa_begin_backup_regen((string)($_POST['user'] ?? ''));
             if ($amfaNewCodes === null) {
-                $amfaNotice = 'Account is not enrolled.';
+                $amfaNotice = aegis_mfa_t('Account is not enrolled.');
                 $amfaNoticeKind = 'amfa-err';
             } else {
-                $amfaNotice = 'New backup codes are ready below. Your current codes keep working '
-                            . 'until you confirm.';
+                $amfaNotice = aegis_mfa_t('New backup codes are ready below. Your current codes keep working until you confirm.');
             }
             break;
 
         case 'confirm_codes':
             $r = aegis_mfa_commit_backup_regen((string)($_POST['backup_confirm'] ?? ''));
             if (($r['ok'] ?? false) === true) {
-                $amfaNotice = 'New backup codes are active. The old ones no longer work.';
+                $amfaNotice = aegis_mfa_t('New backup codes are active. The old ones no longer work.');
             } else {
                 $amfaNoticeKind = 'amfa-err';
-                $amfaNotice = ($r['reason'] ?? '') === 'bad_confirm'
+                $amfaNotice = aegis_mfa_t(($r['reason'] ?? '') === 'bad_confirm'
                     ? 'That code does not match. Copy one exactly as shown below.'
-                    : 'Could not save the new codes. Your existing codes still work.';
+                    : 'Could not save the new codes. Your existing codes still work.');
             }
             break;
 
         case 'cancel_codes':
             aegis_mfa_cancel_backup_regen();
-            $amfaNotice = 'Cancelled. Your existing backup codes still work.';
+            $amfaNotice = aegis_mfa_t('Cancelled. Your existing backup codes still work.');
             break;
 
         case 'reset_user':
             if (aegis_mfa_reset_user((string)($_POST['user'] ?? ''), true)) {
-                $amfaNotice = 'Account reset to pending, it must enrol again. Every other browser signed in '
-                            . 'with it was signed out.';
+                $amfaNotice = aegis_mfa_t('Account reset to pending, it must enrol again. Every other browser signed in with it was signed out.');
             } else {
-                $amfaNotice = 'That account is not on the list, nothing was changed.';
+                $amfaNotice = aegis_mfa_t('That account is not on the list, nothing was changed.');
                 $amfaNoticeKind = 'amfa-err';
             }
             break;
@@ -141,9 +138,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['amfa_action'])) {
         case 'unlock_account':
             $u = (string)($_POST['user'] ?? '');
             if (aegis_mfa_valid_user($u) && aegis_mfa_unlock_account($u)) {
-                $amfaNotice = 'Failed codes for ' . $u . ' cleared, codes are accepted again.';
+                $amfaNotice = aegis_mfa_t('Failed codes for {user} cleared, codes are accepted again.', ['user' => $u]);
             } else {
-                $amfaNotice = 'No failed codes on record for that account, nothing to clear.';
+                $amfaNotice = aegis_mfa_t('No failed codes on record for that account, nothing to clear.');
                 $amfaNoticeKind = 'amfa-warn';
             }
             break;
@@ -155,19 +152,17 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['amfa_action'])) {
 
                 $amfaBypassUrl = '/plugins/aegis.mfa/include/setup.php?user='
                                . rawurlencode($u) . '&token=' . $tok;
-                $amfaNotice = 'One-time setup link created (valid 24h), shown once below. Open it after '
-                            . 'signing in with the password: opened earlier, it lands on the login page and '
-                            . 'has to be opened again. The path is relative to the webGUI address you are on.';
+                $amfaNotice = aegis_mfa_t('One-time setup link created (valid 24h), shown once below. Open it after signing in with the password: opened earlier, it lands on the login page and has to be opened again. The path is relative to the webGUI address you are on.');
             } else {
-                $amfaNotice = 'That account is not on the list, no link was created.'; $amfaNoticeKind = 'amfa-err';
+                $amfaNotice = aegis_mfa_t('That account is not on the list, no link was created.'); $amfaNoticeKind = 'amfa-err';
             }
             break;
 
         case 'history_toggle':
             aegis_mfa_set_lockout_history(($_POST['history_on'] ?? '') === '1');
-            $amfaNotice = ($_POST['history_on'] ?? '') === '1'
+            $amfaNotice = aegis_mfa_t(($_POST['history_on'] ?? '') === '1'
                 ? 'Lockout history is kept. The cron saves it at most every ten minutes.'
-                : 'Lockout history is no longer saved. Existing entries were left in place.';
+                : 'Lockout history is no longer saved. Existing entries were left in place.');
             break;
 
         case 'unlock_ip':
@@ -175,29 +170,32 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['amfa_action'])) {
             $amfaIp = (string)($_POST['lock_ip'] ?? '');
             $amfaUnlock = $_POST['amfa_action'] === 'unlock_ip';
             if ($amfaUnlock ? aegis_mfa_unlock_ip($amfaIp) : aegis_mfa_forget_lockout($amfaIp)) {
-                $amfaNotice = $amfaUnlock
+                $amfaNotice = aegis_mfa_t($amfaUnlock
                     ? 'Unlocked. The address can try again right away.'
-                    : 'Entry removed from the history.';
+                    : 'Entry removed from the history.');
             } else {
-                $amfaNotice = 'Not a valid address, nothing was changed.';
+                $amfaNotice = aegis_mfa_t('Not a valid address, nothing was changed.');
                 $amfaNoticeKind = 'amfa-err';
             }
             break;
 
         case 'clear_history':
             $amfaGone = aegis_mfa_clear_lockout_history();
-            $amfaNotice = $amfaGone === 0
-                ? 'Nothing to clear, every entry is still serving its lock.'
-                : $amfaGone . ' expired ' . ($amfaGone === 1 ? 'entry' : 'entries') . ' cleared.';
+            $amfaNotice = aegis_mfa_t($amfaGone === 1
+                ? '{count} expired entry cleared.' : '{count} expired entries cleared.', ['count' => $amfaGone]);
+            if ($amfaGone === 0) {
+                $amfaNotice = aegis_mfa_t(aegis_mfa_lockout_history()
+                    ? 'Nothing to clear, every entry is still serving its lock.'
+                    : 'Nothing to clear, the history is empty.');
+            }
             break;
 
         case 'save_webauthn_origin':
-            $r = aegis_mfa_set_webauthn_rp_origin((string)($_POST['webauthn_rp_origin'] ?? ''));
-            if (($r['ok'] ?? false) === true) {
-                aegis_mfa_set_webauthn_assume_https(($_POST['webauthn_assume_https'] ?? '') === '1');
-                $amfaNotice = 'Passkey address saved.';
+            if (aegis_mfa_set_webauthn_address((string)($_POST['webauthn_rp_origin'] ?? ''),
+                    ($_POST['webauthn_assume_https'] ?? '') === '1')) {
+                $amfaNotice = aegis_mfa_t('Passkey address saved.');
             } else {
-                $amfaNotice = 'That address is not valid, nothing was saved. Use the form https://your-address, no path or trailing slash.';
+                $amfaNotice = aegis_mfa_t('That address is not valid, nothing was saved. Use the form https://your-address, no path or trailing slash.');
                 $amfaNoticeKind = 'amfa-err';
             }
             break;
@@ -205,11 +203,11 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['amfa_action'])) {
         case 'remove_passkey':
             $r = aegis_mfa_remove_passkey((string)($_POST['user'] ?? ''), (string)($_POST['passkey_id'] ?? ''));
             if (($r['ok'] ?? false) === true) {
-                $amfaNotice = 'Passkey removed.';
+                $amfaNotice = aegis_mfa_t('Passkey removed.');
             } else {
-                $amfaNotice = ($r['reason'] ?? '') === 'last_factor'
+                $amfaNotice = aegis_mfa_t(($r['reason'] ?? '') === 'last_factor'
                     ? 'That is the only way this account signs in. Add another method first, or use Reset to start over.'
-                    : 'Could not remove that passkey.';
+                    : 'Could not remove that passkey.');
                 $amfaNoticeKind = 'amfa-err';
             }
             break;
@@ -217,9 +215,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['amfa_action'])) {
         case 'rename_passkey':
             if (aegis_mfa_rename_passkey((string)($_POST['user'] ?? ''), (string)($_POST['passkey_id'] ?? ''),
                     (string)($_POST['passkey_label'] ?? ''))) {
-                $amfaNotice = 'Passkey renamed.';
+                $amfaNotice = aegis_mfa_t('Passkey renamed.');
             } else {
-                $amfaNotice = 'Could not rename that passkey.';
+                $amfaNotice = aegis_mfa_t('Could not rename that passkey.');
                 $amfaNoticeKind = 'amfa-err';
             }
             break;
@@ -227,58 +225,61 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['amfa_action'])) {
         case 'add_totp_begin':
             $r = aegis_mfa_begin_totp_add((string)($_POST['user'] ?? ''));
             if ($r === null) {
-                $amfaNotice = 'Account is not enrolled.';
+                $amfaNotice = aegis_mfa_t('Account is not enrolled.');
                 $amfaNoticeKind = 'amfa-err';
             } else {
-                $amfaNotice = 'Scan the QR below with your authenticator app, then confirm a code.';
+                $amfaNotice = aegis_mfa_t('Scan the QR below with your authenticator app, then confirm a code.');
             }
             break;
 
         case 'confirm_totp_add':
             $r = aegis_mfa_commit_totp_add((string)($_POST['totp_confirm'] ?? ''));
             if (($r['ok'] ?? false) === true) {
-                $amfaNotice = 'Authenticator app added.';
+                $amfaNotice = aegis_mfa_t('Authenticator app added.');
             } else {
                 $amfaNoticeKind = 'amfa-err';
-                $amfaNotice = ($r['reason'] ?? '') === 'bad_code'
+                $amfaNotice = aegis_mfa_t(($r['reason'] ?? '') === 'bad_code'
                     ? 'That code did not match. Try the current code from the app.'
-                    : 'Could not add the authenticator app.';
+                    : 'Could not add the authenticator app.');
             }
             break;
 
         case 'cancel_totp_add':
             aegis_mfa_cancel_totp_add();
-            $amfaNotice = 'Cancelled.';
+            $amfaNotice = aegis_mfa_t('Cancelled.');
             break;
 
         case 'sync_users':
             $r = aegis_mfa_sync_users();
             if (($r['skipped'] ?? '') === 'no_live_users') {
-                $amfaNotice = 'Sync failed: the Unraid account list could not be read '
-                            . '(getent returned nothing usable). Run "aegis-mfa users" '
-                            . 'in a terminal to see what the enumeration finds.';
+                $amfaNotice = aegis_mfa_t('Sync failed: the Unraid account list could not be read (getent returned nothing usable). Run "aegis-mfa users" in a terminal to see what the enumeration finds.');
                 $amfaNoticeKind = 'amfa-err';
             } else {
+                $amfaNotice = aegis_mfa_t('Synced.');
                 if ($r['added']) {
-                    $amfaNotice = 'Synced. ' . implode(', ', $r['added'])
-                                . ' is now on the list, with a grace window to enrol.';
-                } elseif ($r['removed']) {
-                    $amfaNotice = 'Synced. ' . implode(', ', $r['removed'])
-                                . ' no longer has a webGUI password and came off the list.';
-                } else {
-                    $amfaNotice = 'Synced. root is already on the list, nothing changed.';
+                    $amfaOne = count($r['added']) === 1;
+                    $amfaNotice .= ' ' . aegis_mfa_t(aegis_mfa_enabled()
+                        ? ($amfaOne ? '{users} is now on the list, with a grace window to enrol.'
+                                    : '{users} are now on the list, with a grace window to enrol.')
+                        : ($amfaOne ? '{users} is now on the list. The days to enrol start when MFA is enabled.'
+                                    : '{users} are now on the list. The days to enrol start when MFA is enabled.'),
+                        ['users' => implode(', ', $r['added'])]);
                 }
+                if ($r['removed']) {
+                    $amfaNotice .= ' ' . aegis_mfa_t(count($r['removed']) === 1
+                        ? '{users} no longer has a webGUI password and came off the list.'
+                        : '{users} no longer have a webGUI password and came off the list.', ['users' => implode(', ', $r['removed'])]);
+                }
+                if (!$r['added'] && !$r['removed']) $amfaNotice .= ' ' . aegis_mfa_t('Nothing changed.');
                 if (($r['skipped'] ?? '') === 'no_root_in_list') {
-                    $amfaNotice .= ' Add-only run: root was missing from the snapshot, '
-                                 . 'so nothing was removed.';
+                    $amfaNotice .= ' ' . aegis_mfa_t('root was missing from the account list Unraid gave, so no account was removed.');
                     $amfaNoticeKind = 'amfa-warn';
                 }
             }
             break;
     }
     if (aegis_mfa_save_failed() !== '') {
-        $amfaNotice = 'Not saved: ' . aegis_mfa_save_failed() . ' could not be read or written. '
-                    . 'If the file was edited by hand, check that it is still valid JSON.';
+        $amfaNotice = aegis_mfa_t('Not saved: {file} could not be read or written. If the file was edited by hand, check that it is still valid JSON.', ['file' => aegis_mfa_save_failed()]);
         $amfaNoticeKind = 'amfa-err';
         $amfaNewCodes = null; $amfaBypassUrl = null;
     }
@@ -288,14 +289,9 @@ $amfaSum = aegis_mfa_admin_summary();
 $amfaPatch = aegis_mfa_patch_state();
 $amfaUnread = aegis_mfa_unreadable();
 $amfaFlag = aegis_mfa_disabled_by_flag();
-$amfaMany = count($amfaSum['trust_everyone']) > 1;
-$amfaEveryone = implode(' and ', array_map(fn($c) => '<code>' . $amfaEsc($c) . '</code>', $amfaSum['trust_everyone']));
-$amfaStatus = 'Off';
-if ($amfaSum['enabled']) {
-    $amfaDown   = $amfaPatch['state'] !== 'full' || in_array('secrets.json', $amfaUnread, true) || $amfaSum['trust_everyone'];
-    $amfaStatus = $amfaDown ? 'Not protecting' : 'Protecting';
-    if ($amfaSum['dry_run']) $amfaStatus = 'Dry-run';
-}
+$amfaCode = fn($s) => '<code>' . $amfaEsc($s) . '</code>';
+$amfaEveryone = array_map($amfaCode, $amfaSum['trust_everyone']);
+$amfaStatus = aegis_mfa_status($amfaPatch['state']);
 
 $amfaTheme    = aegis_mfa_theme();
 $amfaLight    = aegis_mfa_theme_is_light($amfaTheme);
@@ -316,8 +312,8 @@ $amfaCssVer = $amfaVer . ($amfaCssMt ? '-' . $amfaCssMt : '');
   <div class="amfa-head-title">
     <svg class="amfa-shield" viewBox="-20 -20 425 461" width="34" height="34" aria-hidden="true"><g transform="translate(0,421) scale(0.1,-0.1)"><path fill="none" stroke="currentColor" stroke-width="360" stroke-linejoin="round" d="M963 3996 l-963 -211 0 -845 c0 -936 1 -953 61 -1145 120 -381 447 -804 904 -1170 339 -272 892 -617 990 -618 12 0 279 169 550 348 660 437 1119 955 1273 1437 68 213 72 272 72 1195 l0 798 -882 193 c-486 106 -919 201 -963 211 l-80 17 -962 -210z"/><path fill="currentColor" d="M2033 2755 c364 -95 475 -525 204 -788 l-70 -69 27 -381 c15 -210 29 -408 33 -439 l6 -58 -308 0 -308 0 6 58 c4 31 18 229 33 439 l27 381 -70 69 c-343 333 -37 907 420 788z"/></g></svg>
     <div>
-      <h2>Aegis MFA<span class="amfa-suite">part of AEGIS Suite</span></h2>
-      <p>Two-factor authentication for the Unraid webGUI</p>
+      <h2>Aegis MFA<span class="amfa-suite"><?= aegis_mfa_e('part of AEGIS Suite') ?></span></h2>
+      <p><?= aegis_mfa_e('Two-factor authentication for the Unraid webGUI') ?></p>
     </div>
   </div>
   <?php
@@ -325,19 +321,16 @@ $amfaCssVer = $amfaVer . ($amfaCssMt ? '-' . $amfaCssMt : '');
   $amfaEnfAt   = (int)(aegis_mfa_config()['enforce_after'] ?? 0);
   $amfaWillDry = ($amfaEnfAt === 0 || $amfaEnfAt > time());
   if ($amfaSum['enabled']) {
-      $amfaPwrTitle = 'Disable MFA?';
-      $amfaPwrMsg   = 'The login patches are removed at once and every account goes back to '
-                    . 'password-only login. Enrolments and settings are kept for when you turn it back on.';
-      $amfaPwrOk    = 'Disable';
+      $amfaPwrTitle = aegis_mfa_t('Disable MFA?');
+      $amfaPwrMsg   = aegis_mfa_t('The login patches are removed at once and every account goes back to password-only login. Enrolments and settings are kept for when you turn it back on.');
+      $amfaPwrOk    = aegis_mfa_t('Disable');
   } else {
-      $amfaPwrTitle = 'Enable MFA?';
-      $amfaPwrMsg   = $amfaWillDry
-          ? 'The two Unraid login files are patched and a dry-run begins: codes are asked at '
-            . 'login but nothing is blocked until you enforce.'
-          : 'The two Unraid login files are patched. The dry-run already ran, so protection '
-            . 'enforces immediately.';
-      if ($amfaFlag) $amfaPwrMsg .= ' DISABLE.flag is removed from the flash drive.';
-      $amfaPwrOk    = 'Enable';
+      $amfaPwrTitle = aegis_mfa_t('Enable MFA?');
+      $amfaPwrMsg   = aegis_mfa_t($amfaWillDry
+          ? 'The two Unraid login files are patched and a dry-run begins: codes are asked at login but nothing is blocked until you enforce.'
+          : 'The two Unraid login files are patched. The dry-run already ran, so protection enforces immediately.');
+      if ($amfaFlag) $amfaPwrMsg .= ' ' . aegis_mfa_t('DISABLE.flag is removed from the flash drive.');
+      $amfaPwrOk    = aegis_mfa_t('Enable');
   }
   ?>
   <form method="post" class="amfa-inline">
@@ -353,7 +346,7 @@ $amfaCssVer = $amfaVer . ($amfaCssMt ? '-' . $amfaCssMt : '');
       data-c-msg="<?= $amfaEsc($amfaPwrMsg) ?>"
       data-c-ok="<?= $amfaEsc($amfaPwrOk) ?>">
       <i class="fa <?= $amfaSum['enabled'] ? 'fa-power-off' : 'fa-check' ?>" aria-hidden="true"></i>
-      <?= $amfaSum['enabled'] ? 'Disable MFA' : 'Enable MFA' ?>
+      <?= aegis_mfa_e($amfaSum['enabled'] ? 'Disable MFA' : 'Enable MFA') ?>
     </button>
   </form>
 </div>
@@ -372,49 +365,44 @@ $amfaCssVer = $amfaVer . ($amfaCssMt ? '-' . $amfaCssMt : '');
 <div class="amfa-note <?= $amfaEsc($amfaNoticeKind) ?>"><?= $amfaEsc($amfaNotice) ?></div>
 <?php endif; ?>
 
-<?php foreach ([
-    'config.json'  => 'MFA counts as switched off and settings cannot be saved. The file was left as it is. Fix it, or remove it to go back to the default settings.',
-    'secrets.json' => 'no account counts as enrolled and logins take the password alone. The file was left as it is. Fix it, or remove it to enrol again from scratch.',
-] as $amfaFile => $amfaEffect): if (in_array($amfaFile, $amfaUnread, true)): ?>
-<div class="amfa-note amfa-err"><code><?= $amfaEsc($amfaFile) ?></code> on the flash drive cannot be read, so <?= $amfaEsc($amfaEffect) ?></div>
-<?php endif; endforeach; ?>
+<?php if (in_array('config.json', $amfaUnread, true)): ?>
+<div class="amfa-note amfa-err"><?= aegis_mfa_h('{file} on the flash drive cannot be read, so MFA counts as switched off and settings cannot be saved. The file was left as it is. Fix it, or remove it to go back to the default settings.', ['file' => $amfaCode('config.json')]) ?></div>
+<?php endif; ?>
+<?php if (in_array('secrets.json', $amfaUnread, true)): ?>
+<div class="amfa-note amfa-err"><?= aegis_mfa_h('{file} on the flash drive cannot be read, so no account counts as enrolled and logins take the password alone. The file was left as it is. Fix it, or remove it to enrol again from scratch.', ['file' => $amfaCode('secrets.json')]) ?></div>
+<?php endif; ?>
 
 <?php if ($amfaFlag): ?>
-<div class="amfa-note amfa-warn"><code>DISABLE.flag</code> is on the flash drive, so MFA stays off. The
-recovery script and the USB way back in leave it there. Enable MFA removes it.</div>
+<div class="amfa-note amfa-warn"><?= aegis_mfa_h('{flag} is on the flash drive, so MFA stays off. The recovery script and the USB way back in leave it there. Enable MFA removes it.', ['flag' => $amfaCode('DISABLE.flag')]) ?></div>
 <?php endif; ?>
 
 <?php if ($amfaSum['enabled'] && $amfaPatch['state'] !== 'full'): ?>
-<div class="amfa-note amfa-err">MFA is enabled but the login patches are not active
-(state: <?= $amfaEsc($amfaPatch['state']) ?>). Logins are NOT protected right now.
-The boot service retries automatically; check the syslog for aegis-mfa entries.</div>
+<div class="amfa-note amfa-err"><?= aegis_mfa_e('MFA is enabled but the login patches are not active (state: {state}). Logins are NOT protected right now. The boot service retries automatically; check the syslog for aegis-mfa entries.', ['state' => $amfaPatch['state']]) ?></div>
 <?php endif; ?>
 
 <?php if ($amfaSum['enabled'] && $amfaSum['trust_everyone']): ?>
-<div class="amfa-note amfa-err">Trusted LAN holds <?= $amfaEveryone ?>, saved by an earlier version.
-<?= $amfaMany ? 'They cover' : 'It covers' ?> every address, so nobody is asked for a code. Open Trusted LAN
-and press Save to drop <?= $amfaMany ? 'them' : 'it' ?>.</div>
+<div class="amfa-note amfa-err"><?= aegis_mfa_h(count($amfaEveryone) === 1
+    ? 'Trusted LAN holds {entries}, saved by an earlier version. It covers every address, so nobody is asked for a code. Open Trusted LAN and press Save to drop it.'
+    : 'Trusted LAN holds {entries}, saved by an earlier version. They cover every address, so nobody is asked for a code. Open Trusted LAN and press Save to drop them.',
+    ['entries' => implode(' ' . aegis_mfa_e('and') . ' ', $amfaEveryone)]) ?></div>
 <?php elseif ($amfaSum['enabled'] && $amfaSum['client_trusted']): ?>
-<div class="amfa-note amfa-warn">Your address <code><?= $amfaEsc($amfaSum['client_ip']) ?></code> is on the
-trusted list, so this browser is never asked for a code. Remove it under Trusted LAN to be prompted
-like everyone else.</div>
+<div class="amfa-note amfa-warn"><?= aegis_mfa_h('Your address {address} is on the trusted list, so this browser is never asked for a code. Remove it under Trusted LAN to be prompted like everyone else.', ['address' => $amfaCode($amfaSum['client_ip'])]) ?></div>
 <?php endif; ?>
 
 <?php if ($amfaSum['dry_run']): ?>
 <?php
-    $amfaLeft = max(0, $amfaSum['enforce_after'] - time());
+    $amfaLeft  = max(0, $amfaSum['enforce_after'] - time());
+    $amfaHours = round($amfaLeft / 3600, 1);
+    $amfaMins  = max(1, (int)round($amfaLeft / 60));
     $amfaLeftTxt = $amfaLeft >= 3600
-        ? round($amfaLeft / 3600, 1) . ' hours'
-        : max(1, (int)round($amfaLeft / 60)) . ' minutes';
+        ? aegis_mfa_t($amfaHours === 1.0 ? '{count} hour' : '{count} hours', ['count' => $amfaHours])
+        : aegis_mfa_t($amfaMins === 1 ? '{count} minute' : '{count} minutes', ['count' => $amfaMins]);
 ?>
 <div class="amfa-note amfa-dry">
-  <b>Dry run - logins are not protected yet.</b>
-  MFA is enabled, but root still signs in with the password alone.
-  This trial window lets you confirm your authenticator works before you can
-  be locked out. It ends on <?= $amfaEsc(date('Y-m-d H:i', $amfaSum['enforce_after'])) ?>
-  (in about <?= $amfaEsc($amfaLeftTxt) ?>), after which the 2FA challenge is required.
+  <b><?= aegis_mfa_e('Dry run - logins are not protected yet.') ?></b>
+  <?= aegis_mfa_e('MFA is enabled, but root still signs in with the password alone. This trial window lets you confirm your authenticator works before you can be locked out. It ends on {date} (in about {span}), after which the 2FA challenge is required.', ['date' => date('Y-m-d H:i', $amfaSum['enforce_after']), 'span' => $amfaLeftTxt]) ?>
   <span class="amfa-inline">
-    <button type="submit" name="amfa_action" value="enforce_now">Enforce now</button>
+    <button type="submit" name="amfa_action" value="enforce_now"><?= aegis_mfa_e('Enforce now') ?></button>
   </span>
 </div>
 <?php endif; ?>
@@ -426,30 +414,28 @@ if ($amfaRegen !== null):
     $amfaRegenCodes = $amfaRegen['plain'];
 ?>
 <div class="amfa-regen">
-  <p class="amfa-regen-lead">Save your new backup codes</p>
-  <p class="amfa-regen-sub">Each code works once if you lose access to your authenticator.
-    They replace your current codes only after you confirm, and they will not be shown again.</p>
+  <p class="amfa-regen-lead"><?= aegis_mfa_e('Save your new backup codes') ?></p>
+  <p class="amfa-regen-sub"><?= aegis_mfa_e('Each code works once if you lose access to your authenticator. They replace your current codes only after you confirm, and they will not be shown again.') ?></p>
   <div class="amfa-codes"><?php foreach ($amfaRegenCodes as $c) echo '<div>' . $amfaEsc($c) . '</div>'; ?></div>
   <button type="button" class="amfa-dl" id="amfaCodesDl"
           data-user="<?= $amfaEsc($amfaRegenUser) ?>">
-    <i class="fa fa-download" aria-hidden="true"></i> Download as text file
+    <i class="fa fa-download" aria-hidden="true"></i> <?= aegis_mfa_e('Download as text file') ?>
   </button>
   <label class="amfa-regen-check">
     <input type="checkbox" id="amfaRegenSaved">
-    <span>I have saved these codes somewhere safe</span>
+    <span><?= aegis_mfa_e('I have saved these codes somewhere safe') ?></span>
   </label>
-  <p class="amfa-regen-label">Type one of the codes above to confirm</p>
+  <p class="amfa-regen-label"><?= aegis_mfa_e('Type one of the codes above to confirm') ?></p>
   <input class="amfa-regen-input" type="text" name="backup_confirm" maxlength="16"
          placeholder="xxxxx-xxxxx" autocomplete="off">
-  <p class="amfa-regen-sub" style="margin:8px 0 0;">The code you type here is used up, so cross it off your
-    copy. That leaves <?= count($amfaRegenCodes) - 1 ?>.</p>
+  <p class="amfa-regen-sub" style="margin:8px 0 0;"><?= aegis_mfa_e('The code you type here is used up, so cross it off your copy. That leaves {count}.', ['count' => count($amfaRegenCodes) - 1]) ?></p>
   <div class="amfa-regen-btns">
     <button type="submit" name="amfa_action" value="cancel_codes" class="amfa-action-btn">
-      <i class="fa fa-times" aria-hidden="true"></i> Cancel
+      <i class="fa fa-times" aria-hidden="true"></i> <?= aegis_mfa_e('Cancel') ?>
     </button>
     <button type="submit" name="amfa_action" value="confirm_codes" id="amfaRegenOk"
             class="amfa-action-btn amfa-action-btn--apply">
-      <i class="fa fa-check" aria-hidden="true"></i> Confirm new codes
+      <i class="fa fa-check" aria-hidden="true"></i> <?= aegis_mfa_e('Confirm new codes') ?>
     </button>
   </div>
 </div>
@@ -462,12 +448,11 @@ if ($amfaTotpAdd !== null):
 ?>
 <div class="amfa-regen">
   <?php if ($amfaTotpAddSvg !== ''): ?>
-  <p class="amfa-regen-lead">Scan with your authenticator app</p>
-  <p class="amfa-regen-sub">Your other sign-in methods keep working until you confirm a code below.</p>
+  <p class="amfa-regen-lead"><?= aegis_mfa_e('Scan with your authenticator app') ?></p>
+  <p class="amfa-regen-sub"><?= aegis_mfa_e('Your other sign-in methods keep working until you confirm a code below.') ?></p>
   <?php else: ?>
-  <p class="amfa-regen-lead">Enter this secret in your authenticator app</p>
-  <p class="amfa-regen-sub">The QR code could not be drawn for this account name, so type the secret instead.
-    Your other sign-in methods keep working until you confirm a code below.</p>
+  <p class="amfa-regen-lead"><?= aegis_mfa_e('Enter this secret in your authenticator app') ?></p>
+  <p class="amfa-regen-sub"><?= aegis_mfa_e('The QR code could not be drawn for this account name, so type the secret instead. Your other sign-in methods keep working until you confirm a code below.') ?></p>
   <?php endif; ?>
   <div class="amfa-totp-add-row">
     <?php if ($amfaTotpAddSvg !== ''): ?>
@@ -475,15 +460,15 @@ if ($amfaTotpAdd !== null):
     <?php endif; ?>
     <div class="amfa-secret"><?= $amfaEsc(trim(chunk_split($amfaTotpAdd['secret'], 4, ' '))) ?></div>
   </div>
-  <p class="amfa-regen-label">Type the code the app shows now</p>
+  <p class="amfa-regen-label"><?= aegis_mfa_e('Type the code the app shows now') ?></p>
   <input class="amfa-regen-input" type="text" name="totp_confirm" maxlength="10"
          placeholder="000000" autocomplete="off">
   <div class="amfa-regen-btns">
     <button type="submit" name="amfa_action" value="cancel_totp_add" class="amfa-action-btn">
-      <i class="fa fa-times" aria-hidden="true"></i> Cancel
+      <i class="fa fa-times" aria-hidden="true"></i> <?= aegis_mfa_e('Cancel') ?>
     </button>
     <button type="submit" name="amfa_action" value="confirm_totp_add" class="amfa-action-btn amfa-action-btn--apply">
-      <i class="fa fa-check" aria-hidden="true"></i> Confirm
+      <i class="fa fa-check" aria-hidden="true"></i> <?= aegis_mfa_e('Confirm') ?>
     </button>
   </div>
 </div>
@@ -493,29 +478,36 @@ if ($amfaTotpAdd !== null):
 <?php endif; ?>
 
 <div class="amfa-cards">
-  <div class="amfa-cardx"><p>Enrolled</p><b><?= (int)$amfaSum['enrolled'] ?> <span class="amfa-frac">/ <?= (int)$amfaSum['total_users'] ?></span></b></div>
-  <div class="amfa-cardx"><p>Locked IPs</p><b class="<?= $amfaSum['locked_ips'] > 0 ? 'amfa-warn' : '' ?>"><?= (int)$amfaSum['locked_ips'] ?></b></div>
-  <div class="amfa-cardx"><p>Failed today</p><b><?= (int)$amfaSum['failures_today'] ?></b></div>
-  <div class="amfa-cardx"><p>Status</p><b><?= $amfaEsc($amfaStatus) ?></b></div>
+  <div class="amfa-cardx"><p><?= aegis_mfa_e('Enrolled') ?></p><b><?= (int)$amfaSum['enrolled'] ?> <span class="amfa-frac">/ <?= (int)$amfaSum['total_users'] ?></span></b></div>
+  <div class="amfa-cardx"><p><?= aegis_mfa_e('Locked IPs') ?></p><b class="<?= $amfaSum['locked_ips'] > 0 ? 'amfa-warn' : '' ?>"><?= (int)$amfaSum['locked_ips'] ?></b></div>
+  <div class="amfa-cardx"><p><?= aegis_mfa_e('Failed today') ?></p><b><?= (int)$amfaSum['failures_today'] ?></b></div>
+  <div class="amfa-cardx"><p><?= aegis_mfa_e('Status') ?></p><b><?= aegis_mfa_e($amfaStatus) ?></b></div>
 </div>
 
 <div class="amfa-settings-panel">
 
   <div class="amfa-sec" id="amfaSecUsers">
-    <div class="amfa-sec-hd">
-      <span>Account enrolment</span>
-      <span class="amfa-pill">Accounts and their 2FA state</span>
-      <span class="amfa-sec-arrow">&#9650;</span>
+    <div class="amfa-sec-hd" role="button" tabindex="0" aria-expanded="true" aria-controls="amfaSecUsersBody">
+      <span><?= aegis_mfa_e('Account enrolment') ?></span>
+      <span class="amfa-pill"><?= aegis_mfa_e('Accounts and their 2FA state') ?></span>
+      <span class="amfa-sec-arrow" aria-hidden="true">&#9650;</span>
     </div>
-    <div class="amfa-sec-bd">
+    <div class="amfa-sec-bd" id="amfaSecUsersBody">
       <div class="amfa-users-top">
-        <span class="amfa-r-desc">Accounts come from Unraid. Only the ones that can sign in to the
-          webGUI can use 2FA</span>
+        <span class="amfa-r-desc"><?= aegis_mfa_e('Accounts come from Unraid. Only the ones that can sign in to the webGUI can use 2FA') ?></span>
         <button type="submit" name="amfa_action" value="sync_users" class="amfa-action-btn amfa-action-btn--reset">
-          <i class="fa fa-refresh" aria-hidden="true"></i> Sync accounts
+          <i class="fa fa-refresh" aria-hidden="true"></i> <?= aegis_mfa_e('Sync accounts') ?>
         </button>
       </div>
 
+      <?php
+      $amfaBadges = [
+          'none'     => aegis_mfa_t('None - Not set up for MFA yet'),
+          'pending'  => aegis_mfa_t('Pending'),
+          'enrolled' => ucfirst(aegis_mfa_t('enrolled')),
+          'locked'   => aegis_mfa_t('Locked'),
+      ];
+      ?>
       <div style="padding:12px 16px;">
       <?php foreach ($amfaSum['users'] as $u): $amfaCodesLocked = $u['status'] === 'enrolled' && $u['codes_wait'] > 0; ?>
         <div class="amfa-user-row">
@@ -523,25 +515,26 @@ if ($amfaTotpAdd !== null):
           <div class="amfa-user-info">
             <b><?= $amfaEsc($u['name']) ?></b>
             <?php if (!$u['seen']): ?>
-            <span class="amfa-badge amfa-none">No webGUI sign-in</span>
-            <span>Share access only, 2FA does not apply</span>
+            <span class="amfa-badge amfa-none"><?= aegis_mfa_e('No webGUI sign-in') ?></span>
+            <span><?= aegis_mfa_e('Share access only, 2FA does not apply') ?></span>
             <?php else: ?>
-            <span class="amfa-badge amfa-<?= $amfaEsc($u['status']) ?>"><?=
-              $u['status'] === 'none' ? 'None - Not set up for MFA yet' : $amfaEsc(ucfirst($u['status']))
-            ?></span>
+            <span class="amfa-badge amfa-<?= $amfaEsc($u['status']) ?>"><?= $amfaEsc($amfaBadges[$u['status']] ?? '') ?></span>
             <?php if ($amfaCodesLocked): ?>
-            <span class="amfa-badge amfa-locked">Codes locked</span>
+            <span class="amfa-badge amfa-locked"><?= aegis_mfa_e('Codes locked') ?></span>
             <?php endif; ?>
             <?php if ($u['status'] !== 'none'): ?>
             <span<?= $u['status'] === 'locked' || $amfaCodesLocked ? ' class="amfa-warn"' : '' ?>>
             <?php if ($amfaCodesLocked): ?>
-              <?= (int)$u['codes_failed'] ?> wrong codes, <?= (int)ceil($u['codes_wait'] / 60) ?> min left<?= $u['passkeys'] ? '. Passkeys still work' : '' ?>
+              <?= aegis_mfa_e($u['passkeys'] ? '{count} wrong codes, {minutes} min left. Passkeys still work' : '{count} wrong codes, {minutes} min left',
+                  ['count' => (int)$u['codes_failed'], 'minutes' => (int)ceil($u['codes_wait'] / 60)]) ?>
             <?php elseif ($u['status'] === 'enrolled'): ?>
-              <?= (int)$u['backup_remaining'] ?> backup codes left
-            <?php elseif ($u['status'] === 'pending' && $u['grace_until']): ?>
-              Grace period ends <?= $amfaEsc(date('Y-m-d', (int)$u['grace_until'])) ?>
+              <?= aegis_mfa_e($u['backup_remaining'] === 1 ? '{count} backup code left' : '{count} backup codes left', ['count' => $u['backup_remaining']]) ?>
+            <?php elseif ($u['status'] === 'pending' && $u['grace_until'] && $amfaSum['enabled']): ?>
+              <?= aegis_mfa_e('Grace period ends {date}', ['date' => date('Y-m-d H:i', (int)$u['grace_until'])]) ?>
+            <?php elseif ($u['status'] === 'pending'): ?>
+              <?= aegis_mfa_e('Grace period starts when MFA is enabled') ?>
             <?php elseif ($u['status'] === 'locked'): ?>
-              Grace expired, needs a setup link or reset
+              <?= aegis_mfa_e('Grace expired, setup is due at the next sign-in') ?>
             <?php endif; ?>
             </span>
             <?php endif; ?>
@@ -551,36 +544,36 @@ if ($amfaTotpAdd !== null):
           <?php if ($amfaCodesLocked): ?>
             <button type="submit" name="amfa_action" value="unlock_account" class="amfa-action-btn amfa-action-btn--reset"
               data-user="<?= $amfaEsc($u['name']) ?>" data-amfa-confirm data-c-icon="fa-unlock"
-              data-c-title="Unlock the codes for <?= $amfaEsc($u['name']) ?>?" data-c-ok="Unlock"
-              data-c-msg="<?= $amfaEsc($u['name']) ?> can try codes again immediately.">
-              <i class="fa fa-unlock" aria-hidden="true"></i> Unlock
+              data-c-title="<?= aegis_mfa_e('Unlock the codes for {user}?', ['user' => $u['name']]) ?>" data-c-ok="<?= aegis_mfa_e('Unlock') ?>"
+              data-c-msg="<?= aegis_mfa_e('{user} can try codes again immediately.', ['user' => $u['name']]) ?>">
+              <i class="fa fa-unlock" aria-hidden="true"></i> <?= aegis_mfa_e('Unlock') ?>
             </button>
           <?php endif; ?>
           <?php if ($u['seen'] && $u['status'] === 'enrolled'): ?>
             <button type="submit" name="amfa_action" value="bypass" class="amfa-action-btn"
               data-user="<?= $amfaEsc($u['name']) ?>" data-amfa-confirm data-c-icon="fa-link"
-              data-c-title="Create a one-time setup link?" data-c-ok="Create link"
-              data-c-msg="Use this when <?= $amfaEsc($u['name']) ?> lost their authenticator. Their current 2FA stays active until they finish re-enrolling.">
-              <i class="fa fa-link" aria-hidden="true"></i> Setup link
+              data-c-title="<?= aegis_mfa_e('Create a one-time setup link?') ?>" data-c-ok="<?= aegis_mfa_e('Create link') ?>"
+              data-c-msg="<?= aegis_mfa_e('Use this when {user} lost their authenticator. Their current 2FA stays active until they finish re-enrolling.', ['user' => $u['name']]) ?>">
+              <i class="fa fa-link" aria-hidden="true"></i> <?= aegis_mfa_e('Setup link') ?>
             </button>
             <button type="submit" name="amfa_action" value="regen_codes" class="amfa-action-btn"
               data-user="<?= $amfaEsc($u['name']) ?>" data-amfa-confirm data-c-icon="fa-key"
-              data-c-title="Generate new backup codes?" data-c-ok="Generate"
-              data-c-msg="Ten fresh single-use codes for <?= $amfaEsc($u['name']) ?>. Your current codes keep working until you save the new ones and confirm one back.">
-              <i class="fa fa-key" aria-hidden="true"></i> New codes
+              data-c-title="<?= aegis_mfa_e('Generate new backup codes?') ?>" data-c-ok="<?= aegis_mfa_e('Generate') ?>"
+              data-c-msg="<?= aegis_mfa_e('Ten fresh single-use codes for {user}. Your current codes keep working until you save the new ones and confirm one back.', ['user' => $u['name']]) ?>">
+              <i class="fa fa-key" aria-hidden="true"></i> <?= aegis_mfa_e('New codes') ?>
             </button>
           <?php elseif ($u['seen'] && ($u['status'] === 'locked' || $u['status'] === 'pending')): ?>
             <button type="submit" name="amfa_action" value="bypass" class="amfa-action-btn"
               data-user="<?= $amfaEsc($u['name']) ?>">
-              <i class="fa fa-link" aria-hidden="true"></i> Setup link
+              <i class="fa fa-link" aria-hidden="true"></i> <?= aegis_mfa_e('Setup link') ?>
             </button>
           <?php endif; ?>
           <?php if ($u['seen'] && $u['status'] === 'enrolled'): ?>
             <button type="submit" name="amfa_action" value="reset_user" class="amfa-action-btn amfa-action-btn--reset"
               data-user="<?= $amfaEsc($u['name']) ?>" data-amfa-confirm data-c-danger data-c-icon="fa-undo"
-              data-c-title="Reset 2FA for <?= $amfaEsc($u['name']) ?>?" data-c-ok="Reset 2FA"
-              data-c-msg="Their secret and backup codes are removed and they must enrol again from scratch. Every other browser signed in as <?= $amfaEsc($u['name']) ?> is signed out, this one stays.">
-              <i class="fa fa-undo" aria-hidden="true"></i> Reset
+              data-c-title="<?= aegis_mfa_e('Reset 2FA for {user}?', ['user' => $u['name']]) ?>" data-c-ok="<?= aegis_mfa_e('Reset 2FA') ?>"
+              data-c-msg="<?= aegis_mfa_e('Their secret, passkeys and backup codes are removed and they must enrol again from scratch. Every other browser signed in as {user} is signed out, this one stays.', ['user' => $u['name']]) ?>">
+              <i class="fa fa-undo" aria-hidden="true"></i> <?= aegis_mfa_e('Reset') ?>
             </button>
           <?php endif; ?>
           </span>
@@ -589,12 +582,12 @@ if ($amfaTotpAdd !== null):
           <?php if ($u['has_totp']): ?>
           <span class="amfa-pk-chip">
             <i class="fa fa-mobile" aria-hidden="true"></i>
-            Authenticator app
+            <?= aegis_mfa_e('Authenticator app') ?>
           </span>
           <?php elseif ($u['name'] === aegis_mfa_current_user()): ?>
           <button type="submit" name="amfa_action" value="add_totp_begin" class="amfa-pk-add"
             data-user="<?= $amfaEsc($u['name']) ?>">
-            <i class="fa fa-plus" aria-hidden="true"></i> Add an authenticator app
+            <i class="fa fa-plus" aria-hidden="true"></i> <?= aegis_mfa_e('Add an authenticator app') ?>
           </button>
           <?php endif; ?>
           <?php foreach (($u['passkeys'] ?? []) as $pk): ?>
@@ -602,18 +595,18 @@ if ($amfaTotpAdd !== null):
             <i class="fa fa-key" aria-hidden="true"></i>
             <?= $amfaEsc($pk['label'] ?? 'Passkey') ?>
             <button type="submit" name="amfa_action" value="rename_passkey" class="amfa-pk-edit"
-              title="Rename" aria-label="Rename"
+              title="<?= aegis_mfa_e('Rename') ?>" aria-label="<?= aegis_mfa_e('Rename') ?>"
               data-user="<?= $amfaEsc($u['name']) ?>" data-passkey-id="<?= $amfaEsc($pk['id'] ?? '') ?>"
               data-amfa-confirm data-c-icon="fa-key" data-c-input="<?= $amfaEsc($pk['label'] ?? 'Passkey') ?>"
-              data-c-title="Name this passkey" data-c-ok="Save"
-              data-c-msg="The name tells your passkeys apart on this page.">
+              data-c-title="<?= aegis_mfa_e('Name this passkey') ?>" data-c-ok="<?= aegis_mfa_e('Save') ?>"
+              data-c-msg="<?= aegis_mfa_e('The name tells your passkeys apart on this page.') ?>">
               <i class="fa fa-pencil" aria-hidden="true"></i>
             </button>
             <button type="submit" name="amfa_action" value="remove_passkey" class="amfa-pk-remove"
               data-user="<?= $amfaEsc($u['name']) ?>" data-passkey-id="<?= $amfaEsc($pk['id'] ?? '') ?>"
               data-amfa-confirm data-c-danger data-c-icon="fa-trash"
-              data-c-title="Remove this passkey?" data-c-ok="Remove"
-              data-c-msg="<?= $amfaEsc($u['name'] . ' will no longer be able to sign in with "' . ($pk['label'] ?? 'Passkey') . '".') ?>">
+              data-c-title="<?= aegis_mfa_e('Remove this passkey?') ?>" data-c-ok="<?= aegis_mfa_e('Remove') ?>"
+              data-c-msg="<?= aegis_mfa_e('{user} will no longer be able to sign in with "{passkey}".', ['user' => $u['name'], 'passkey' => $pk['label'] ?? 'Passkey']) ?>">
               <i class="fa fa-times" aria-hidden="true"></i>
             </button>
           </span>
@@ -621,9 +614,9 @@ if ($amfaTotpAdd !== null):
           <?php if ($u['name'] === aegis_mfa_current_user() && $amfaSum['webauthn_available']): ?>
           <button type="button" class="amfa-pk-add" id="amfaAddPkBtn" data-user="<?= $amfaEsc($u['name']) ?>"
             data-amfa-confirm data-c-icon="fa-key" data-c-input=""
-            data-c-title="Name this passkey" data-c-ok="Continue"
-            data-c-msg="The name tells your passkeys apart on this page. You can change it later.">
-            <i class="fa fa-plus" aria-hidden="true"></i> Add a passkey
+            data-c-title="<?= aegis_mfa_e('Name this passkey') ?>" data-c-ok="<?= aegis_mfa_e('Continue') ?>"
+            data-c-msg="<?= aegis_mfa_e('The name tells your passkeys apart on this page. You can change it later.') ?>">
+            <i class="fa fa-plus" aria-hidden="true"></i> <?= aegis_mfa_e('Add a passkey') ?>
           </button>
           <?php endif; ?>
         </div>
@@ -633,9 +626,7 @@ if ($amfaTotpAdd !== null):
       </div>
       <?php if ($amfaSum['webauthn_configured'] && !$amfaSum['webauthn_available']): ?>
       <div class="amfa-r" style="border-bottom:none;">
-        <div class="amfa-r-field"><span class="amfa-r-desc amfa-r-desc--warn">Passkeys are configured for
-          <code><?= $amfaEsc($amfaSum['webauthn_rp_origin']) ?></code>. You're on a different address right
-          now, so adding one is unavailable here - open Settings from that address instead.</span></div>
+        <div class="amfa-r-field"><span class="amfa-r-desc amfa-r-desc--warn"><?= aegis_mfa_h("Passkeys are configured for {address}. You're on a different address right now, so adding one is unavailable here - open Settings from that address instead.", ['address' => $amfaCode($amfaSum['webauthn_rp_origin'])]) ?></span></div>
       </div>
       <?php endif; ?>
       <div class="amfa-note amfa-err" id="amfaAddPkErr" style="display:none;margin:8px 16px;"></div>
@@ -644,39 +635,31 @@ if ($amfaTotpAdd !== null):
   </div>
 
   <div class="amfa-sec amfa-closed" id="amfaSecPasskeys">
-    <div class="amfa-sec-hd">
-      <span>Passkeys</span>
-      <span class="amfa-pill">The address passkeys are bound to</span>
-      <span class="amfa-sec-arrow">&#9650;</span>
+    <div class="amfa-sec-hd" role="button" tabindex="0" aria-expanded="false" aria-controls="amfaSecPasskeysBody">
+      <span><?= aegis_mfa_e('Passkeys') ?></span>
+      <span class="amfa-pill"><?= aegis_mfa_e('The address passkeys are bound to') ?></span>
+      <span class="amfa-sec-arrow" aria-hidden="true">&#9650;</span>
     </div>
-    <div class="amfa-sec-bd">
+    <div class="amfa-sec-bd" id="amfaSecPasskeysBody">
       <div class="amfa-r" style="border-bottom:none;">
-        <div class="amfa-r-label">Passkey address</div>
+        <div class="amfa-r-label"><?= aegis_mfa_e('Passkey address') ?></div>
         <div class="amfa-r-field" style="flex-direction:column; align-items:stretch;">
           <input type="text" name="webauthn_rp_origin" id="amfaWebauthnOrigin" class="amfa-input"
                  placeholder="https://tower.mydomain.com"
                  value="<?= $amfaEsc($amfaSum['webauthn_rp_origin']) ?>">
-          <span class="amfa-r-desc" style="margin-top:6px;">A passkey is cryptographically bound to one
-            address, over HTTPS. Set this to whichever address you'll use it from; the code and backup
-            codes still work everywhere else, a passkey only works from this one address.</span>
+          <span class="amfa-r-desc" style="margin-top:6px;"><?= aegis_mfa_e("A passkey is cryptographically bound to one address, over HTTPS. Set this to whichever address you'll use it from; the code and backup codes still work everywhere else, a passkey only works from this one address.") ?></span>
           <label style="display:flex;align-items:flex-start;gap:8px;margin-top:8px;font-size:12px;color:var(--amfa-c-text-mid);cursor:pointer;">
             <input type="checkbox" name="webauthn_assume_https" value="1" style="margin-top:2px;"
                    <?= !empty($amfaSum['webauthn_assume_https']) ? 'checked' : '' ?>>
-            <span>Behind an HTTPS-terminating reverse proxy (Nginx Proxy Manager, Traefik, a Cloudflare
-              Tunnel, etc.)</span>
+            <span><?= aegis_mfa_e('Behind an HTTPS-terminating reverse proxy (Nginx Proxy Manager, Traefik, a Cloudflare Tunnel, etc.)') ?></span>
           </label>
-          <span class="amfa-r-desc" style="margin-top:2px;">Check this if something in front of Unraid
-            handles HTTPS and forwards plain HTTP to it internally - Unraid then only ever sees the
-            internal http:// hop and hides the passkey buttons even though your browser really is on
-            https://. This changes what the buttons below assume, nothing about the actual passkey
-            check: that always verifies the real address your browser reports, independently of this
-            switch, so it cannot be used to weaken it.</span>
-          <span class="amfa-r-desc" style="margin-top:4px;display:none;">You're on
-            <a href="#" id="amfaWebauthnOriginUse" class="amfa-myip" title="Use this address"></a>
-            right now, click to use it</span>
+          <span class="amfa-r-desc" style="margin-top:2px;"><?= aegis_mfa_e('Check this if something in front of Unraid handles HTTPS and forwards plain HTTP to it internally - Unraid then only ever sees the internal http:// hop and hides the passkey buttons even though your browser really is on https://. This changes what the buttons below assume, nothing about the actual passkey check: that always verifies the real address your browser reports, independently of this switch, so it cannot be used to weaken it.') ?></span>
+          <span class="amfa-r-desc" style="margin-top:4px;display:none;"><?= aegis_mfa_h("You're on {address} right now, click to use it", [
+              'address' => '<a href="#" id="amfaWebauthnOriginUse" class="amfa-myip" title="' . aegis_mfa_e('Use this address') . '"></a>',
+          ]) ?></span>
           <div style="margin-top:8px;">
             <button type="submit" name="amfa_action" value="save_webauthn_origin" class="amfa-action-btn amfa-action-btn--apply">
-              <i class="fa fa-check" aria-hidden="true"></i> Save passkey address
+              <i class="fa fa-check" aria-hidden="true"></i> <?= aegis_mfa_e('Save passkey address') ?>
             </button>
           </div>
         </div>
@@ -685,26 +668,27 @@ if ($amfaTotpAdd !== null):
   </div>
 
   <div class="amfa-sec amfa-closed" id="amfaSecLan">
-    <div class="amfa-sec-hd">
-      <span>Trusted LAN</span>
+    <div class="amfa-sec-hd" role="button" tabindex="0" aria-expanded="false" aria-controls="amfaSecLanBody">
+      <span><?= aegis_mfa_e('Trusted LAN') ?></span>
       <span class="amfa-pill"><?php $amfaLanN = count($amfaSum['trust_lan']);
-        echo $amfaLanN === 0 ? 'Networks that skip the prompt'
-           : ($amfaLanN === 1 ? '1 network skips the prompt' : "$amfaLanN networks skip the prompt"); ?></span>
-      <span class="amfa-sec-arrow">&#9650;</span>
+        echo aegis_mfa_e($amfaLanN === 0 ? 'Networks that skip the prompt'
+           : ($amfaLanN === 1 ? '{count} network skips the prompt' : '{count} networks skip the prompt'), ['count' => $amfaLanN]); ?></span>
+      <span class="amfa-sec-arrow" aria-hidden="true">&#9650;</span>
     </div>
-    <div class="amfa-sec-bd">
+    <div class="amfa-sec-bd" id="amfaSecLanBody">
       <div class="amfa-r" style="border-bottom:none;">
-        <div class="amfa-r-label">Trusted networks</div>
+        <div class="amfa-r-label"><?= aegis_mfa_e('Trusted networks') ?></div>
         <div class="amfa-r-field" style="flex-direction:column; align-items:stretch;">
           <textarea name="trust_lan" id="amfaTrustLan" class="amfa-input" placeholder="10.0.0.0/24&#10;192.168.1.5"><?= $amfaEsc(implode("\n", $amfaSum['trust_lan'])) ?></textarea>
-          <span class="amfa-r-desc" style="margin-top:6px;">Requests from these networks skip the 2FA prompt, but still need the password. One CIDR or IP per line, IPv4 and IPv6</span>
+          <span class="amfa-r-desc" style="margin-top:6px;"><?= aegis_mfa_e('Requests from these networks skip the 2FA prompt, but still need the password. One CIDR or IP per line, IPv4 and IPv6') ?></span>
           <?php $amfaMyIp = aegis_mfa_client_ip(); if ($amfaMyIp !== ''): ?>
-          <span class="amfa-r-desc" style="margin-top:4px;">Entries are matched against your browser's address, not the server's. Yours right now is
-            <a href="#" id="amfaMyIpAdd" class="amfa-myip" title="Add to the list"><?= $amfaEsc($amfaMyIp) ?></a>, click it to add it</span>
+          <span class="amfa-r-desc" style="margin-top:4px;"><?= aegis_mfa_h("Entries are matched against your browser's address, not the server's. Yours right now is {address}, click it to add it", [
+              'address' => '<a href="#" id="amfaMyIpAdd" class="amfa-myip" title="' . aegis_mfa_e('Add to the list') . '">' . $amfaEsc($amfaMyIp) . '</a>',
+          ]) ?></span>
           <?php endif; ?>
           <div style="margin-top:8px;">
             <button type="submit" name="amfa_action" value="save_lan" class="amfa-action-btn amfa-action-btn--apply">
-              <i class="fa fa-check" aria-hidden="true"></i> Save trusted LAN
+              <i class="fa fa-check" aria-hidden="true"></i> <?= aegis_mfa_e('Save trusted LAN') ?>
             </button>
           </div>
         </div>
@@ -713,83 +697,81 @@ if ($amfaTotpAdd !== null):
   </div>
 
   <div class="amfa-sec amfa-closed" id="amfaSecGrace">
-    <div class="amfa-sec-hd">
-      <span>Grace period</span>
-      <span class="amfa-pill">Time to enrol before lockout</span>
-      <span class="amfa-sec-arrow">&#9650;</span>
+    <div class="amfa-sec-hd" role="button" tabindex="0" aria-expanded="false" aria-controls="amfaSecGraceBody">
+      <span><?= aegis_mfa_e('Grace period') ?></span>
+      <span class="amfa-pill"><?= aegis_mfa_e('Time to enrol before lockout') ?></span>
+      <span class="amfa-sec-arrow" aria-hidden="true">&#9650;</span>
     </div>
-    <div class="amfa-sec-bd">
+    <div class="amfa-sec-bd" id="amfaSecGraceBody">
       <div class="amfa-r" style="border-bottom:none;">
-        <div class="amfa-r-label">Days to enrol</div>
+        <div class="amfa-r-label"><?= aegis_mfa_e('Days to enrol') ?></div>
         <div class="amfa-r-field">
           <input type="number" name="grace_days" class="amfa-input--num" min="0" max="<?= aegis_mfa_grace_max() ?>" value="<?= (int)$amfaSum['grace_days'] ?>">
           <button type="submit" name="amfa_action" value="save_grace" class="amfa-action-btn amfa-action-btn--apply">
-            <i class="fa fa-check" aria-hidden="true"></i> Save
+            <i class="fa fa-check" aria-hidden="true"></i> <?= aegis_mfa_e('Save') ?>
           </button>
-          <span class="amfa-r-desc">How many days a new account has to enrol before being locked to the setup screen</span>
+          <span class="amfa-r-desc"><?= aegis_mfa_e('How many days a new account has to enrol before being locked to the setup screen') ?></span>
         </div>
       </div>
     </div>
   </div>
 
   <div class="amfa-sec amfa-closed" id="amfaSecLocks">
-    <div class="amfa-sec-hd">
-      <span>Lockout history</span>
-      <span class="amfa-pill">IPs blocked after failed codes</span>
-      <span class="amfa-sec-arrow">&#9650;</span>
+    <div class="amfa-sec-hd" role="button" tabindex="0" aria-expanded="false" aria-controls="amfaSecLocksBody">
+      <span><?= aegis_mfa_e('Lockout history') ?></span>
+      <span class="amfa-pill"><?= aegis_mfa_e('IPs blocked after failed codes') ?></span>
+      <span class="amfa-sec-arrow" aria-hidden="true">&#9650;</span>
     </div>
-    <div class="amfa-sec-bd">
+    <div class="amfa-sec-bd" id="amfaSecLocksBody">
       <div class="amfa-r">
-        <div class="amfa-r-label">Keep history</div>
+        <div class="amfa-r-label"><?= aegis_mfa_e('Keep history') ?></div>
         <div class="amfa-r-field">
           <label class="amfa-toggle">
             <input type="checkbox" id="amfaHistToggle" <?= $amfaSum['history_on'] ? 'checked' : '' ?>>
             <span class="amfa-toggle-track"></span>
           </label>
-          <span class="amfa-r-desc">Locked addresses survive a reboot. Lockout protection itself is
-            unaffected either way, the counters live in RAM. Saved at most every ten minutes, and
-            only when something changed</span>
+          <span class="amfa-r-desc"><?= aegis_mfa_e('Locked addresses survive a reboot. Lockout protection itself is unaffected either way, the counters live in RAM. Saved at most every ten minutes, and only when something changed') ?></span>
         </div>
       </div>
 
       <?php if (!$amfaSum['history']): ?>
       <div class="amfa-r" style="border-bottom:none;">
-        <div class="amfa-r-label">Blocked addresses</div>
-        <div class="amfa-r-field"><span class="amfa-r-desc">No address has been locked out yet.</span></div>
+        <div class="amfa-r-label"><?= aegis_mfa_e('Blocked addresses') ?></div>
+        <div class="amfa-r-field"><span class="amfa-r-desc"><?= aegis_mfa_e('No address has been locked out yet.') ?></span></div>
       </div>
       <?php else: ?>
       <table class="amfa-lk">
         <tr>
-          <th style="width:28%">IP address</th>
-          <th style="width:12%">Failures</th>
-          <th style="width:22%">Locked at</th>
-          <th style="width:12%">Remaining</th>
+          <th style="width:28%"><?= aegis_mfa_e('IP address') ?></th>
+          <th style="width:12%"><?= aegis_mfa_e('Failures') ?></th>
+          <th style="width:22%"><?= aegis_mfa_e('Locked at') ?></th>
+          <th style="width:12%"><?= aegis_mfa_e('Remaining') ?></th>
           <th></th>
         </tr>
         <?php foreach ($amfaSum['history'] as $h): ?>
         <tr>
           <td class="amfa-lk-ip"><?= $amfaEsc($h['ip']) ?></td>
-          <td><?= (int)$h['count'] ?></td>
-          <td><?= $amfaEsc(date('Y-m-d H:i', $h['locked_at'])) ?></td>
+          <td data-label="<?= aegis_mfa_e('Failures') ?>"><?= (int)$h['count'] ?></td>
+          <td data-label="<?= aegis_mfa_e('Locked at') ?>"><?= $amfaEsc(date('Y-m-d H:i', $h['locked_at'])) ?></td>
           <td>
             <?php if ($h['remaining'] > 0): ?>
-            <span class="amfa-lk-left"><?= (int)ceil($h['remaining'] / 60) ?> min</span>
+            <span class="amfa-lk-left"><?= aegis_mfa_e('{minutes} min', ['minutes' => (int)ceil($h['remaining'] / 60)]) ?></span>
             <?php else: ?>
-            <span class="amfa-lk-done">expired</span>
+            <span class="amfa-lk-done"><?= aegis_mfa_e('expired') ?></span>
             <?php endif; ?>
           </td>
           <td class="amfa-lk-act">
             <?php if ($h['remaining'] > 0): ?>
             <button type="submit" name="amfa_action" value="unlock_ip" class="amfa-action-btn amfa-action-btn--reset"
               data-ip="<?= $amfaEsc($h['ip']) ?>" data-amfa-confirm data-c-icon="fa-unlock"
-              data-c-title="Unlock this address?" data-c-ok="Unlock"
-              data-c-msg="<?= $amfaEsc($h['ip']) ?> can try codes again immediately. The row stays in the history.">
-              <i class="fa fa-unlock" aria-hidden="true"></i> Unlock
+              data-c-title="<?= aegis_mfa_e('Unlock this address?') ?>" data-c-ok="<?= aegis_mfa_e('Unlock') ?>"
+              data-c-msg="<?= aegis_mfa_e('{address} can try codes again immediately. The row stays in the history.', ['address' => $h['ip']]) ?>">
+              <i class="fa fa-unlock" aria-hidden="true"></i> <?= aegis_mfa_e('Unlock') ?>
             </button>
             <?php else: ?>
             <button type="submit" name="amfa_action" value="delete_lock" class="amfa-action-btn"
               data-ip="<?= $amfaEsc($h['ip']) ?>">
-              <i class="fa fa-trash" aria-hidden="true"></i> Delete
+              <i class="fa fa-trash" aria-hidden="true"></i> <?= aegis_mfa_e('Delete') ?>
             </button>
             <?php endif; ?>
           </td>
@@ -797,11 +779,11 @@ if ($amfaTotpAdd !== null):
         <?php endforeach; ?>
       </table>
       <div class="amfa-lk-foot">
-        <span class="amfa-r-desc">One row per address, oldest dropped past 100</span>
+        <span class="amfa-r-desc"><?= aegis_mfa_e('One row per address, oldest dropped past 100') ?></span>
         <button type="submit" name="amfa_action" value="clear_history" class="amfa-action-btn"
-          data-amfa-confirm data-c-icon="fa-trash" data-c-title="Clear expired entries?" data-c-ok="Clear"
-          data-c-msg="Only rows that have served their lock are removed. An address still locked out stays on the list.">
-          <i class="fa fa-trash" aria-hidden="true"></i> Clear history
+          data-amfa-confirm data-c-icon="fa-trash" data-c-title="<?= aegis_mfa_e('Clear expired entries?') ?>" data-c-ok="<?= aegis_mfa_e('Clear') ?>"
+          data-c-msg="<?= aegis_mfa_e('Only rows that have served their lock are removed. An address still locked out stays on the list.') ?>">
+          <i class="fa fa-trash" aria-hidden="true"></i> <?= aegis_mfa_e('Clear history') ?>
         </button>
       </div>
       <?php endif; ?>
@@ -809,26 +791,18 @@ if ($amfaTotpAdd !== null):
   </div>
 
   <div class="amfa-sec amfa-closed" id="amfaSecRecovery">
-    <div class="amfa-sec-hd">
-      <span>Recovery</span>
-      <span class="amfa-pill">If you get locked out</span>
-      <span class="amfa-sec-arrow">&#9650;</span>
+    <div class="amfa-sec-hd" role="button" tabindex="0" aria-expanded="false" aria-controls="amfaSecRecoveryBody">
+      <span><?= aegis_mfa_e('Recovery') ?></span>
+      <span class="amfa-pill"><?= aegis_mfa_e('If you get locked out') ?></span>
+      <span class="amfa-sec-arrow" aria-hidden="true">&#9650;</span>
     </div>
-    <div class="amfa-sec-bd">
+    <div class="amfa-sec-bd" id="amfaSecRecoveryBody">
       <div class="amfa-r" style="border-bottom:none;">
-        <div class="amfa-r-label">Fail-open exits</div>
+        <div class="amfa-r-label"><?= aegis_mfa_e('Fail-open exits') ?></div>
         <div class="amfa-r-field">
           <span class="amfa-recovery-note">
-            Locked out?<br>
-            Option 1: From a terminal on your PC run <code>ssh root@ip</code> or hostname
-            (e.g. <code>ssh root@tower</code> or <code>ssh root@10.0.0.5</code>), give your root
-            password, then run <code>aegis-mfa disable</code>. A keyboard and monitor on the server
-            does the same. If <code>aegis-mfa</code> is missing or errors out, run<br>
-            <code>bash /boot/config/plugins/aegis.mfa/recover.sh</code><br><br>
-            Option 2: With physical access, shut the server down, take the USB boot drive out and
-            put it in any computer. In <code>config/plugins/aegis.mfa/</code> on the stick create an
-            empty file named <code>DISABLE.flag</code>, put it back and boot. This does not work
-            with an internal boot device, so there use Option 1.
+            <?= aegis_mfa_e('Locked out?') ?><br>
+            <?= aegis_mfa_shell_ways_back('<br><br>') ?>
           </span>
         </div>
       </div>
@@ -839,11 +813,13 @@ if ($amfaTotpAdd !== null):
 
 <div class="amfa-footer-row">
   <div class="amfa-footer-links">
-    <a href="https://github.com/Lazaros-Chalkidis/unraid-aegis-mfa/issues" class="amfa-footer-link" target="_blank" rel="noopener">Support</a>
+    <a href="https://github.com/Lazaros-Chalkidis/unraid-aegis-mfa/issues" class="amfa-footer-link" target="_blank" rel="noopener"><?= aegis_mfa_e('Support') ?></a>
     <span class="amfa-footer-sep" aria-hidden="true"></span>
-    <a href="https://github.com/Lazaros-Chalkidis/unraid-aegis-mfa/blob/main/GUIDE.md" class="amfa-footer-link" target="_blank" rel="noopener">Guide</a>
+    <a href="https://github.com/Lazaros-Chalkidis/unraid-aegis-mfa/blob/main/GUIDE.md" class="amfa-footer-link" target="_blank" rel="noopener"><?= aegis_mfa_e('Guide') ?></a>
     <span class="amfa-footer-sep" aria-hidden="true"></span>
-    <a href="#" id="amfaCreditsLink" class="amfa-footer-link">Credits</a>
+    <a href="https://forums.unraid.net/topic/201160-plugin-aegis-mfa-two-factor-authentication-for-the-unraid-webgui/" class="amfa-footer-link" target="_blank" rel="noopener"><?= aegis_mfa_e('Forum Thread') ?></a>
+    <span class="amfa-footer-sep" aria-hidden="true"></span>
+    <a href="#" id="amfaCreditsLink" class="amfa-footer-link"><?= aegis_mfa_e('Credits') ?></a>
   </div>
   <span class="amfa-version-badge">v<?= $amfaEsc($amfaVer) ?></span>
 </div>
@@ -864,14 +840,14 @@ if ($amfaTotpAdd !== null):
       </div>
     </div>
     <div class="amfa-confirm-foot">
-      <button type="button" class="amfa-confirm-btn amfa-confirm-cancel" id="amfaConfirmCancel">Cancel</button>
-      <button type="button" class="amfa-confirm-btn amfa-confirm-ok" id="amfaConfirmOk">OK</button>
+      <button type="button" class="amfa-confirm-btn amfa-confirm-cancel" id="amfaConfirmCancel"><?= aegis_mfa_e('Cancel') ?></button>
+      <button type="button" class="amfa-confirm-btn amfa-confirm-ok" id="amfaConfirmOk"></button>
     </div>
   </div>
 </div>
 
-<div id="amfaCreditsModal" style="display:none;position:fixed;inset:0;z-index:9999;background:rgba(0,0,0,0.72);align-items:center;justify-content:center;">
-  <div class="amfa-credits-modal-box">
+<div id="amfaCreditsModal" class="<?= trim($amfaRootCls) ?>" style="display:none;position:fixed;inset:0;z-index:9999;background:rgba(0,0,0,0.72);align-items:center;justify-content:center;">
+  <div class="amfa-credits-modal-box" role="dialog" aria-modal="true" aria-label="<?= aegis_mfa_e('Credits') ?>">
     <div class="amfa-credits-grid">
 
       <div class="amfa-credits-left">
@@ -880,7 +856,7 @@ if ($amfaTotpAdd !== null):
           <img src="/plugins/aegis.mfa/images/avatar.png" alt="Lazaros Chalkidis" class="amfa-credits-avatar">
         </div>
         <div class="amfa-credits-name">Lazaros Chalkidis</div>
-        <div class="amfa-credits-role">Author</div>
+        <div class="amfa-credits-role"><?= aegis_mfa_e('Author') ?></div>
         <div class="amfa-credits-contrib">
           <div class="amfa-credits-contrib-av">
             <img src="/plugins/aegis.mfa/images/sebastian-oehm.png" alt="Sebastian Oehm" class="amfa-credits-avatar">
@@ -888,23 +864,29 @@ if ($amfaTotpAdd !== null):
           <div class="amfa-credits-name">
             <a href="https://github.com/SebastianOehm" target="_blank" rel="noopener">Sebastian Oehm</a>
           </div>
-          <div class="amfa-credits-role">Contributor</div>
-          <div class="amfa-credits-contrib-what">Passkeys</div>
+          <div class="amfa-credits-role"><?= aegis_mfa_e('Contributor') ?></div>
+          <div class="amfa-credits-contrib-what"><?= aegis_mfa_e('Passkeys') ?></div>
         </div>
       </div>
 
       <div class="amfa-credits-right">
         <div class="amfa-credits-title-row">
           <span class="amfa-credits-title">Aegis MFA</span>
-          <span class="amfa-credits-suite">part of AEGIS Suite</span>
+          <span class="amfa-credits-suite"><?= aegis_mfa_e('part of AEGIS Suite') ?></span>
         </div>
-        <div class="amfa-credits-desc">Two-factor authentication for the Unraid webGUI. TOTP with backup codes, a dry-run window, and fail-open recovery.</div>
+        <div class="amfa-credits-desc"><?= aegis_mfa_e('Two-factor authentication for the Unraid webGUI. TOTP with backup codes, a dry-run window, and fail-open recovery.') ?></div>
         <div class="amfa-credits-links">
           <a href="https://github.com/Lazaros-Chalkidis" target="_blank" rel="noopener" class="amfa-credits-link">
-            <i class="fa fa-github"></i><span>GitHub Profile</span><i class="fa fa-external-link amfa-credits-link-ext"></i>
+            <i class="fa fa-github"></i><span><?= aegis_mfa_e('GitHub Profile') ?></span><i class="fa fa-external-link amfa-credits-link-ext"></i>
           </a>
           <a href="https://github.com/Lazaros-Chalkidis/unraid-aegis-mfa/issues" target="_blank" rel="noopener" class="amfa-credits-link">
-            <i class="fa fa-exclamation-circle"></i><span>Support</span><i class="fa fa-external-link amfa-credits-link-ext"></i>
+            <i class="fa fa-exclamation-circle"></i><span><?= aegis_mfa_e('Support') ?></span><i class="fa fa-external-link amfa-credits-link-ext"></i>
+          </a>
+          <a href="https://github.com/Lazaros-Chalkidis/unraid-aegis-mfa/blob/main/GUIDE.md" target="_blank" rel="noopener" class="amfa-credits-link">
+            <i class="fa fa-book"></i><span><?= aegis_mfa_e('Guide') ?></span><i class="fa fa-external-link amfa-credits-link-ext"></i>
+          </a>
+          <a href="https://forums.unraid.net/topic/201160-plugin-aegis-mfa-two-factor-authentication-for-the-unraid-webgui/" target="_blank" rel="noopener" class="amfa-credits-link">
+            <i class="fa fa-comments"></i><span><?= aegis_mfa_e('Forum Thread') ?></span><i class="fa fa-external-link amfa-credits-link-ext"></i>
           </a>
         </div>
       </div>
@@ -912,13 +894,11 @@ if ($amfaTotpAdd !== null):
     <div class="amfa-credits-footer">
       <span class="amfa-credits-foot-stack">
         <span class="amfa-credits-version">v<?= $amfaEsc($amfaVer) ?></span>
-        <span class="amfa-credits-copy">Copyright &copy; 2026 Aegis MFA - Lazaros Chalkidis</span>
+        <span class="amfa-credits-copy">Copyright &copy; 2026-27 Aegis MFA - Lazaros Chalkidis</span>
       </span>
-      <button type="button" id="amfaCreditsOkBtn" class="amfa-credits-ok-btn">OK</button>
+      <button type="button" id="amfaCreditsOkBtn" class="amfa-credits-ok-btn"><?= aegis_mfa_e('OK') ?></button>
     </div>
   </div>
-</div>
-
 </div>
 
 <script>
@@ -930,18 +910,41 @@ if ($amfaTotpAdd !== null):
 
     document.querySelectorAll('.amfa-sec-hd').forEach(function (hd) {
         hd.addEventListener('click', function () {
-            hd.parentElement.classList.toggle('amfa-closed');
+            hd.setAttribute('aria-expanded', hd.parentElement.classList.toggle('amfa-closed') ? 'false' : 'true');
+        });
+        hd.addEventListener('keydown', function (e) {
+            if (e.key !== 'Enter' && e.key !== ' ') return;
+            e.preventDefault();
+            if (!e.repeat) hd.click();
         });
     });
+
+    function dialogKeys(ovl, close) {
+        ovl.addEventListener('click', function (e) { if (e.target === ovl) close(); });
+        document.addEventListener('keydown', function (e) {
+            if (getComputedStyle(ovl).display === 'none') return;
+            if (e.key === 'Enter' && e.repeat) { e.preventDefault(); e.stopPropagation(); return; }
+            if (e.key === 'Escape') { close(); return; }
+            if (e.key !== 'Tab') return;
+            var els = [].filter.call(ovl.querySelectorAll('a[href], button, input'), function (el) { return el.offsetParent; });
+            var at = els.indexOf(document.activeElement), last = els.length - 1;
+            if (e.shiftKey ? at > 0 : at !== -1 && at < last) return;
+            e.preventDefault();
+            els[e.shiftKey ? last : 0].focus();
+        }, true);
+    }
 
     var modal = document.getElementById('amfaCreditsModal');
     var cLink = document.getElementById('amfaCreditsLink');
     var okBtn = document.getElementById('amfaCreditsOkBtn');
-    if (cLink && modal) cLink.addEventListener('click', function (e) { e.preventDefault(); modal.style.display = 'flex'; });
-    if (okBtn && modal) okBtn.addEventListener('click', function () { modal.style.display = 'none'; });
-    if (modal) {
-        modal.addEventListener('click', function (e) { if (e.target === modal) modal.style.display = 'none'; });
-        document.addEventListener('keydown', function (e) { if (e.key === 'Escape') modal.style.display = 'none'; });
+    if (cLink && modal && okBtn) {
+        var credits = function (open) {
+            modal.style.display = open ? 'flex' : 'none';
+            (open ? okBtn : cLink).focus();
+        };
+        cLink.addEventListener('click', function (e) { e.preventDefault(); credits(true); });
+        okBtn.addEventListener('click', function () { credits(false); });
+        dialogKeys(modal, function () { credits(false); });
     }
 
     var cOvl    = document.getElementById('amfaConfirmModal');
@@ -965,8 +968,12 @@ if ($amfaTotpAdd !== null):
         hSub.click();
     });
     var armed   = null;
+    var cFrom   = null;
 
-    function cClose() { if (cOvl) cOvl.classList.remove('amfa-open'); }
+    function cClose() {
+        cOvl.classList.remove('amfa-open');
+        cFrom.focus();
+    }
 
     document.querySelectorAll('button[data-user], button[data-ip], button[data-passkey-id], button[data-amfa-confirm]').forEach(function (btn) {
         btn.addEventListener('click', function (e) {
@@ -982,14 +989,15 @@ if ($amfaTotpAdd !== null):
             cBox.classList.toggle('amfa-danger', danger);
             cBox.classList.toggle('amfa-ask', ask);
             if (ask) cIn.value = btn.getAttribute('data-c-input');
-            cTitle.textContent = btn.getAttribute('data-c-title') || 'Are you sure?';
-            cMsg.textContent   = btn.getAttribute('data-c-msg') || '';
+            cTitle.textContent = btn.getAttribute('data-c-title');
+            cMsg.textContent   = btn.getAttribute('data-c-msg');
             cIcon.className    = 'fa ' + (btn.getAttribute('data-c-icon') || 'fa-question');
-            cOk.textContent    = btn.getAttribute('data-c-ok') || 'OK';
+            cOk.textContent    = btn.getAttribute('data-c-ok');
             cOk.onclick = function () {
                 if (ask && lblField) lblField.value = cIn.value;
                 cClose(); armed = btn; btn.click();
             };
+            cFrom = btn;
             cOvl.classList.add('amfa-open');
 
             if (ask) { cIn.focus(); cIn.select(); }
@@ -1000,17 +1008,14 @@ if ($amfaTotpAdd !== null):
     if (cIn) cIn.addEventListener('keydown', function (e) {
         if (e.key === 'Enter') { e.preventDefault(); cOk.click(); }
     });
-    if (cOvl) {
-        cOvl.addEventListener('click', function (e) { if (e.target === cOvl) cClose(); });
-        document.addEventListener('keydown', function (e) { if (e.key === 'Escape') cClose(); });
-    }
+    if (cOvl) dialogKeys(cOvl, cClose);
 
     var dlBtn = document.getElementById('amfaCodesDl');
     if (dlBtn) dlBtn.addEventListener('click', function () {
         var user = dlBtn.getAttribute('data-user') || 'root';
         var codes = [].map.call(document.querySelectorAll('.amfa-regen .amfa-codes div'),
             function (d) { return d.textContent.trim(); });
-        var blob = new Blob(['Aegis MFA backup codes for ' + user + '\n\n' + codes.join('\n') + '\n'],
+        var blob = new Blob([<?= aegis_mfa_js(aegis_mfa_t('Aegis MFA backup codes for {user}')) ?>.split('{user}').join(user) + '\n\n' + codes.join('\n') + '\n'],
             { type: 'text/plain;charset=utf-8' });
         var url = URL.createObjectURL(blob);
         var a = document.createElement('a');
@@ -1067,19 +1072,27 @@ if ($amfaTotpAdd !== null):
     amfaCsrfVal = amfaCsrfVal ? amfaCsrfVal.value : '';
     var amfaUnraidCsrfVal = document.querySelector('input[name="csrf_token"]');
     amfaUnraidCsrfVal = amfaUnraidCsrfVal ? amfaUnraidCsrfVal.value : '';
+    var pkOk = amfaWebauthnSupported();
+    if (addPkBtn && !pkOk) addPkBtn.removeAttribute('data-amfa-confirm');
     if (addPkBtn && addPkErr) addPkBtn.addEventListener('click', function (e) {
         if (e.defaultPrevented) return;
+        if (!pkOk) {
+            addPkErr.textContent = <?= aegis_mfa_js(aegis_mfa_t('This browser does not support passkeys.')) ?>;
+            addPkErr.style.display = 'block';
+            return;
+        }
         addPkErr.style.display = 'none';
         addPkBtn.disabled = true;
         var original = addPkBtn.innerHTML;
-        addPkBtn.textContent = 'Waiting for your passkey...';
+        addPkBtn.textContent = <?= aegis_mfa_js(aegis_mfa_t('Waiting for your passkey...')) ?>;
         amfaWebauthnRegister(amfaCsrfVal, amfaUnraidCsrfVal, lblField ? lblField.value : '', function () {
             window.location.reload();
         }, function (reason) {
             addPkBtn.disabled = false;
             addPkBtn.innerHTML = original;
-            addPkErr.textContent = 'Passkey creation did not complete (' + reason + '). Try again.';
+            addPkErr.textContent = <?= aegis_mfa_js(aegis_mfa_t('Passkey creation did not complete ({reason}). Try again.')) ?>.split('{reason}').join(reason);
             addPkErr.style.display = 'block';
+            addPkBtn.focus();
         });
     });
 })();

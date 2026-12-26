@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # ============================================================================
 # AEGIS MFA
-# Copyright (C) 2026 Lazaros Chalkidis
+# Copyright (C) 2026-27 Lazaros Chalkidis
 # License: GPLv3
 # =========================================================================
 

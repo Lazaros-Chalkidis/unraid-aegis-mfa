@@ -1,18 +1,22 @@
 <?php
 /* ============================================================================
    AEGIS MFA
-   Copyright (C) 2026 Lazaros Chalkidis
+   Copyright (C) 2026-27 Lazaros Chalkidis
    License: GPLv3
    ========================================================================= */
 
 require_once __DIR__ . '/AegisMfaGate.php';
 require_once __DIR__ . '/AegisMfaWebauthn.php';
 
-function aegis_mfa_set_config_key(string $key, $value): bool {
+function aegis_mfa_set_config(array $set): bool {
     $ok = aegis_mfa_update_json(aegis_mfa_flash() . '/config.json',
-        function ($c) use ($key, $value) { $c[$key] = $value; return $c; });
+        function ($c) use ($set) { return array_replace($c, $set); });
     aegis_mfa_config(true);
     return $ok;
+}
+
+function aegis_mfa_set_config_key(string $key, $value): bool {
+    return aegis_mfa_set_config([$key => $value]);
 }
 
 function aegis_mfa_set_enabled(bool $on): bool {
@@ -62,6 +66,14 @@ function aegis_mfa_trust_everyone(): array {
     }));
 }
 
+function aegis_mfa_status(string $patches, ?int $now = null): string {
+    if (!aegis_mfa_enabled()) return 'Off';
+    if ($patches !== 'full' || in_array('secrets.json', aegis_mfa_unreadable(), true) || aegis_mfa_trust_everyone()) {
+        return 'Not protecting';
+    }
+    return aegis_mfa_enforcing($now) ? 'Protecting' : 'Dry-run';
+}
+
 function aegis_mfa_set_trust_lan(array $cidrs): array {
     $accepted = []; $rejected = []; $everyone = [];
     foreach ($cidrs as $c) {
@@ -96,10 +108,9 @@ function aegis_mfa_reset_user(string $user, bool $requireReenroll = true, ?int $
         function ($sec) use ($user, $requireReenroll, $now) {
             if (!isset($sec['users'][$user])) return null;
             if ($requireReenroll) {
-                $grace = (int)aegis_mfa_config()['grace_period_days'] * 86400;
                 $seen  = (int)($sec['users'][$user]['seen_at'] ?? 0);
                 $wasIn = ($sec['users'][$user]['status'] ?? '') === 'enrolled';
-                $sec['users'][$user] = ['status' => 'pending', 'grace_until' => $now + $grace];
+                $sec['users'][$user] = ['status' => 'pending', 'grace_until' => aegis_mfa_grace_until($now)];
                 if ($seen > 0 || $wasIn) $sec['users'][$user]['seen_at'] = $seen > 0 ? $seen : $now;
             } else {
                 unset($sec['users'][$user]);
@@ -170,19 +181,12 @@ function aegis_mfa_commit_backup_regen(string $confirm): array {
     return ['ok' => true];
 }
 
-function aegis_mfa_set_webauthn_rp_origin(string $origin): array {
-    $origin = trim($origin);
-    if ($origin === '') {
-        aegis_mfa_set_config_key('webauthn_rp_origin', '');
-        return ['ok' => true];
-    }
-    if (!aegis_mfa_webauthn_valid_origin($origin)) return ['ok' => false, 'reason' => 'invalid'];
-    aegis_mfa_set_config_key('webauthn_rp_origin', aegis_mfa_webauthn_normalize_origin($origin));
-    return ['ok' => true];
-}
-
-function aegis_mfa_set_webauthn_assume_https(bool $on): bool {
-    return aegis_mfa_set_config_key('webauthn_assume_https', $on);
+function aegis_mfa_set_webauthn_address(string $origin, bool $assumeHttps): bool {
+    if (trim($origin) !== '' && !aegis_mfa_webauthn_valid_origin($origin)) return false;
+    return aegis_mfa_set_config([
+        'webauthn_rp_origin'    => aegis_mfa_webauthn_normalize_origin($origin),
+        'webauthn_assume_https' => $assumeHttps,
+    ]);
 }
 
 function aegis_mfa_begin_totp_add(string $user): ?array {

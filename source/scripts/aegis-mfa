@@ -1,7 +1,7 @@
 #!/bin/bash
 # ============================================================================
 # AEGIS MFA
-# Copyright (C) 2026 Lazaros Chalkidis
+# Copyright (C) 2026-27 Lazaros Chalkidis
 # License: GPLv3
 # =========================================================================
 
@@ -11,11 +11,19 @@ SAVED="if (aegis_mfa_save_failed() !== '') echo 'Not saved: ' . aegis_mfa_save_f
 PATCHES="\$p = aegis_mfa_patch_state(); echo 'login patches: ' . \$p['patched'] . ' of ' . \$p['total'] . ' in place'"
 REPORT="$PATCHES . ((\$r['ok'] ?? false) ? '' : ' (' . (\$r['reason'] ?? 'could not be removed') . ')') . PHP_EOL;
       echo 'sessions held for a code: ' . (int)\$r['sessions']['held'] . ', released: ' . (int)\$r['sessions']['released'] . PHP_EOL;"
+NEEDS_ON="if (!aegis_mfa_enabled()) {
+          echo 'MFA is off, nothing was changed. Turn it on first with aegis-mfa enable.' . PHP_EOL;
+          exit(1);
+      }"
 case "$1" in
   disable)
     $PHP -r "require '$INC/AegisMfaAdmin.php'; require '$INC/AegisMfaInstall.php';
-      aegis_mfa_set_enabled(false); \$r = aegis_mfa_reconcile_patches(); $REPORT $SAVED"
-    echo "MFA disabled. Password-only login is active."
+      aegis_mfa_set_enabled(false); \$r = aegis_mfa_reconcile_patches(); $REPORT $SAVED
+      if (aegis_mfa_enabled()) exit(1);
+      echo 'MFA disabled. Password-only login is active.' . PHP_EOL;" && exit 0
+    echo "MFA could not be switched off from here. This does it without PHP:"
+    echo "  bash /boot/config/plugins/aegis.mfa/recover.sh"
+    exit 1
     ;;
   enable)
     $PHP -r "require '$INC/AegisMfaAdmin.php'; require '$INC/AegisMfaInstall.php';
@@ -26,7 +34,8 @@ case "$1" in
               $PATCHES . ' (' . \$r['reason'] . ')' . PHP_EOL;
               echo (aegis_mfa_enabled()
                   ? 'MFA is enabled but the login patches are not active, logins are not protected right now.'
-                  : 'Could not enable: the Unraid login files are not in the expected shape. Nothing was changed and MFA stays off.') . PHP_EOL;
+                  : 'Could not enable: ' . (\$r['reason'] === 'plugin_files' ? 'files of the plugin are missing or damaged'
+                      : 'the Unraid login files are not in the expected shape') . '. Nothing was changed and MFA stays off.') . PHP_EOL;
           } elseif (aegis_mfa_disabled_by_flag()) {
               echo 'DISABLE.flag could not be removed from the flash drive, MFA stays off.' . PHP_EOL;
           }
@@ -51,10 +60,11 @@ case "$1" in
       echo 'enabled: ' . (aegis_mfa_enabled() ? 'yes' : (aegis_mfa_disabled_by_flag()
           ? 'no, DISABLE.flag is on the flash drive (aegis-mfa enable removes it)'
           : 'no')) . PHP_EOL;
+      \$st = aegis_mfa_status(aegis_mfa_patch_state()['state']);
       \$ea = (int)aegis_mfa_config()['enforce_after'];
-      echo 'enforcing: ' . (aegis_mfa_enforcing()
-          ? 'yes'
-          : 'no (dry-run until ' . date('Y-m-d H:i', \$ea) . ')') . PHP_EOL;
+      echo 'enforcing: ' . (\$st === 'Protecting' ? 'yes' : 'no')
+          . (\$st === 'Dry-run' ? ' (dry-run until ' . date('Y-m-d H:i', \$ea) . ')' : '') . PHP_EOL;
+      echo 'status: ' . \$st . PHP_EOL;
       $PATCHES . PHP_EOL;
       \$lan = aegis_mfa_config()['trust_lan'];
       echo 'trusted networks: ' . (\$lan ? implode(', ', \$lan) . '  (these skip the prompt)' : 'none') . PHP_EOL;
@@ -66,8 +76,8 @@ case "$1" in
       \$sec = aegis_mfa_read_json(aegis_mfa_flash() . '/secrets.json');
       \$users = array_keys(\$sec['users'] ?? []);
       if (!\$users) {
-          echo 'users: none registered. Run aegis-mfa enable or use Sync users' . PHP_EOL;
-          echo '       in Settings > Aegis MFA. Until then everyone logs in' . PHP_EOL;
+          echo 'users: none registered. Run aegis-mfa enable or use Sync accounts' . PHP_EOL;
+          echo '       in Settings > Aegis MFA Settings. Until then everyone logs in' . PHP_EOL;
           echo '       with the password alone.' . PHP_EOL;
       } else {
           foreach (\$users as \$u) {
@@ -75,7 +85,9 @@ case "$1" in
               echo '  user ' . \$u . ': ' . aegis_mfa_user_status(\$u)
                   . (\$wait > 0 ? ', codes locked for ' . (int)ceil(\$wait / 60) . ' min (aegis-mfa unlock ' . \$u . ')' : '') . PHP_EOL;
           }
-      }"
+      }" && exit 0
+    echo "The status could not be read, files of the plugin may be damaged. aegis-mfa preflight says more."
+    exit 1
     ;;
   reconcile)
     $PHP -r "require '$INC/AegisMfaInstall.php';
@@ -136,7 +148,7 @@ case "$1" in
           else                                  \$v = 'LISTED';
           printf('  %-18s uid %-6d %-20s -> %s' . PHP_EOL, \$n, \$uid, \$hc, \$v);
       }
-      echo PHP_EOL . 'LISTED accounts are what Sync users sees. If an account you'
+      echo PHP_EOL . 'LISTED accounts are what Sync accounts sees. If an account you'
          . PHP_EOL . 'expect is skipped, the reason column says which rule dropped it.'
          . PHP_EOL;"
     ;;
@@ -144,9 +156,12 @@ case "$1" in
     case "${2:-now}" in
       now)
         $PHP -r "require '$INC/AegisMfaAdmin.php'; require '$INC/AegisMfaInstall.php';
-          aegis_mfa_enforce_now(time() - 1);
+          $NEEDS_ON
+          if (!aegis_mfa_enforce_now(time() - 1)) { $SAVED exit(1); }
           aegis_mfa_sessions_sync();
-          echo 'Enforcing now. Enrolled users will see the 2FA challenge on their next login.' . PHP_EOL; $SAVED"
+          echo (aegis_mfa_status(aegis_mfa_patch_state()['state']) === 'Protecting'
+              ? 'Enforcing now. Enrolled users will see the 2FA challenge on their next login.'
+              : 'The dry run is over, but logins are not protected right now. aegis-mfa status says more.') . PHP_EOL;"
         ;;
       *)
         H="${2%h}"
@@ -154,10 +169,11 @@ case "$1" in
           ""|*[!0-9]*) echo "usage: aegis-mfa enforce [now|<hours>h]"; exit 1 ;;
         esac
         $PHP -r "require '$INC/AegisMfaAdmin.php';
+          $NEEDS_ON
           \$h = (int)'$H';
-          aegis_mfa_start_dry_run(\$h);
+          if (!aegis_mfa_start_dry_run(\$h)) { $SAVED exit(1); }
           echo 'Dry run for ' . \$h . 'h. MFA is enabled but enrolled users keep signing in' . PHP_EOL;
-          echo 'with the password alone until ' . date('Y-m-d H:i', (int)aegis_mfa_config(true)['enforce_after']) . '.' . PHP_EOL; $SAVED"
+          echo 'with the password alone until ' . date('Y-m-d H:i', (int)aegis_mfa_config(true)['enforce_after']) . '.' . PHP_EOL;"
         ;;
     esac
     ;;

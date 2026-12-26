@@ -1,7 +1,7 @@
 <?php
 /* ============================================================================
    AEGIS MFA
-   Copyright (C) 2026 Lazaros Chalkidis
+   Copyright (C) 2026-27 Lazaros Chalkidis
    License: GPLv3
    ========================================================================= */
 
@@ -24,6 +24,22 @@ function aegis_mfa_shell_shield(int $size = 78): string {
          . '<path d="M12 12.6V15.2"/></svg>';
 }
 
+function aegis_mfa_shell_ways_back(string $gap): string {
+    $code = fn($s) => '<code>' . $s . '</code>';
+    return aegis_mfa_h('Option 1: From a terminal on your PC run {ssh} or hostname (e.g. {name} or {address}), give your root password, then run {disable}. A keyboard and monitor on the server does the same. If {command} is missing or errors out, run', [
+            'ssh'     => $code('ssh root@ip'),
+            'name'    => $code('ssh root@tower'),
+            'address' => $code('ssh root@10.0.0.5'),
+            'disable' => $code('aegis-mfa disable'),
+            'command' => $code('aegis-mfa'),
+        ])
+        . '<br>' . $code('bash /boot/config/plugins/aegis.mfa/recover.sh') . $gap
+        . aegis_mfa_h('Option 2: With physical access, shut the server down, take the USB boot drive out and put it in any computer. In {folder} on the stick create an empty file named {flag}, put it back and boot. This does not work with an internal boot device, so there use Option 1.', [
+            'folder' => $code('config/plugins/aegis.mfa/'),
+            'flag'   => $code('DISABLE.flag'),
+        ]);
+}
+
 function aegis_mfa_shell_open(string $title, string $extraCss = ''): void {
     $esc = fn($s) => htmlspecialchars((string)$s, ENT_QUOTES, 'UTF-8');
     [$host, $desc] = aegis_mfa_shell_identity();
@@ -38,7 +54,7 @@ function aegis_mfa_shell_open(string $title, string $extraCss = ''): void {
     }
 ?>
 <!DOCTYPE html>
-<html lang="en">
+<html lang="<?= aegis_mfa_messages() ? strtok(aegis_mfa_locale(), '_') : 'en' ?>">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -52,30 +68,30 @@ body {
 }
 body.amfa-th-black {
     --amfa-pg: #1c1b1b; --amfa-card: #262626;
-    --amfa-tx: #fff; --amfa-sub: #d4d4d4; --amfa-mut: #8f8f8f; --amfa-dim: #7d7d7d;
+    --amfa-tx: #fff; --amfa-sub: #d4d4d4; --amfa-mut: #8f8f8f; --amfa-err: #ff7b7b;
     --amfa-in-bg: #f2f2f2; --amfa-in-bd: #f2f2f2; --amfa-in-tx: #1c1b1b;
     --amfa-orange: #ff8d30; --amfa-shield: #dcdcdc;
     --amfa-shadow: 0 10px 40px rgba(0,0,0,.5);
 }
 body.amfa-th-gray {
     --amfa-pg: #121212; --amfa-card: #2c2c2c;
-    --amfa-tx: #fff; --amfa-sub: #d4d4d4; --amfa-mut: #8f8f8f; --amfa-dim: #7d7d7d;
+    --amfa-tx: #fff; --amfa-sub: #d4d4d4; --amfa-mut: #999; --amfa-err: #ff8585;
     --amfa-in-bg: #f2f2f2; --amfa-in-bd: #f2f2f2; --amfa-in-tx: #1c1b1b;
     --amfa-orange: #ff8d30; --amfa-shield: #dcdcdc;
     --amfa-shadow: 0 10px 40px rgba(0,0,0,.55);
 }
 body.amfa-th-white {
     --amfa-pg: #f2f2f2; --amfa-card: #fff;
-    --amfa-tx: #1c1b1b; --amfa-sub: #4a4a4a; --amfa-mut: #757575; --amfa-dim: #8a8a8a;
+    --amfa-tx: #1c1b1b; --amfa-sub: #4a4a4a; --amfa-mut: #757575; --amfa-err: #d92121;
     --amfa-in-bg: #f2f2f2; --amfa-in-bd: #cfcfcf; --amfa-in-tx: #1c1b1b;
-    --amfa-orange: #e2621b; --amfa-shield: #9a9a9a;
+    --amfa-orange: #b5460d; --amfa-shield: #9a9a9a;
     --amfa-shadow: 0 10px 30px rgba(0,0,0,.14);
 }
 body.amfa-th-azure {
     --amfa-pg: #e6eef6; --amfa-card: #fbfdff;
-    --amfa-tx: #1c1b1b; --amfa-sub: #4a4a4a; --amfa-mut: #757575; --amfa-dim: #8a8a8a;
+    --amfa-tx: #1c1b1b; --amfa-sub: #4a4a4a; --amfa-mut: #707070; --amfa-err: #d92121;
     --amfa-in-bg: #f2f2f2; --amfa-in-bd: #cfd7e0; --amfa-in-tx: #1c1b1b;
-    --amfa-orange: #e2621b; --amfa-shield: #9aa6b2;
+    --amfa-orange: #b5460d; --amfa-shield: #9aa6b2;
     --amfa-shadow: 0 10px 30px rgba(0,0,0,.14);
 }
 .amfa-card {
@@ -92,7 +108,7 @@ body.amfa-th-azure {
     padding: 2.6rem 3.2rem 0;
 }
 .amfa-banner span { color: #fff; font-size: 1.8rem; font-weight: 700; letter-spacing: .7rem; }
-.amfa-body { padding: .6rem 3.4rem 3.4rem; }
+.amfa-body { padding: .6rem 3.4rem 3.4rem; overflow-wrap: break-word; }
 h1 { font-size: 2.6rem; font-weight: 700; }
 .amfa-desc { font-size: 1.2rem; font-weight: 700; color: var(--amfa-sub); margin: .2rem 0 2.4rem; }
 .amfa-cols { display: flex; gap: 2.6rem; align-items: flex-start; }
@@ -108,6 +124,7 @@ h1 { font-size: 2.6rem; font-weight: 700; }
     font-family: "Courier New", monospace; font-size: 1.7rem; letter-spacing: .4rem;
 }
 .amfa-code:focus { outline: none; border-color: var(--amfa-orange); }
+.amfa-code::placeholder { color: #6b6b6b; opacity: 1; }
 .amfa-btn {
     display: inline-block; margin-top: 1.6rem;
     background: transparent;
@@ -123,7 +140,7 @@ h1 { font-size: 2.6rem; font-weight: 700; }
 .amfa-btn.amfa-ghost { border-color: var(--amfa-mut); color: var(--amfa-mut); }
 .amfa-btn.amfa-ghost:hover { background: none; border-color: var(--amfa-sub); color: var(--amfa-sub); }
 .amfa-row { display: flex; justify-content: space-between; gap: 1rem; }
-.amfa-error { color: #e22828; font-size: 1.3rem; margin-top: 1.6rem; }
+.amfa-error { color: var(--amfa-err); font-size: 1.3rem; margin-top: 1.6rem; }
 .amfa-error .amfa-clock { display: block; margin-top: .3rem; color: var(--amfa-mut); font-size: 1.1rem; }
 .amfa-hint { font-size: 1.2rem; color: var(--amfa-mut); margin-top: 1.2rem; line-height: 1.55; }
 .amfa-hint a { color: inherit; }
@@ -142,8 +159,8 @@ h1 { font-size: 2.6rem; font-weight: 700; }
 }
 .amfa-foot a:hover { text-decoration: underline; }
 .amfa-lockout {
-    font-size: 1.2rem; color: var(--amfa-dim);
-    border-bottom: 1px dashed var(--amfa-dim); cursor: help;
+    font-size: 1.2rem; color: var(--amfa-mut);
+    border-bottom: 1px dashed var(--amfa-mut); cursor: help;
 }
 .amfa-lockout:hover, .amfa-lockout:focus {
     color: var(--amfa-orange); border-bottom-color: var(--amfa-orange); outline: none;
@@ -166,8 +183,9 @@ h1 { font-size: 2.6rem; font-weight: 700; }
 }
 @media (max-width: 500px) {
     body { background: var(--amfa-card); }
-    .amfa-card { margin: 0; border-radius: 0; width: 100%; box-shadow: none; }
+    .amfa-card { margin: 0; border-radius: 0; width: 100%; overflow: visible; box-shadow: none; }
     .amfa-banner { border-radius: 0; }
+    .amfa-lockout-tip { top: calc(100% + 1.1rem); bottom: auto; }
 }
 <?= $extraCss ?>
 </style>

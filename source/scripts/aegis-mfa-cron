@@ -1,11 +1,10 @@
 #!/bin/bash
 # ============================================================================
 # AEGIS MFA
-# Copyright (C) 2026 Lazaros Chalkidis
+# Copyright (C) 2026-27 Lazaros Chalkidis
 # License: GPLv3
 # =========================================================================
 
-[ -x /usr/bin/php ] || exit 0
 /usr/bin/php -r 'require "/usr/local/emhttp/plugins/aegis.mfa/include/AegisMfaInstall.php";
 $before = aegis_mfa_patch_state();
 $r = aegis_mfa_reconcile_patches(600);
@@ -15,5 +14,13 @@ aegis_mfa_flush_lockout_history();
 aegis_mfa_notify_patch_state();
 if ($before["state"] !== aegis_mfa_patch_state()["state"]) {
     @syslog(LOG_WARNING, "aegis-mfa cron changed patch state: " . json_encode($r));
-}' 2>/dev/null
+}' 2>/dev/null && exit 0
+
+RC=$?
+STAMP=/var/local/aegis.mfa/notify.stamp
+[ -e "$STAMP" ] && exit 0
+logger -t aegis-mfa "the check stopped with exit code $RC, files of the plugin may be damaged"
+/usr/local/emhttp/webGui/scripts/notify -e "Aegis MFA" -s "Aegis MFA cannot run its check" -i alert \
+    -d "The check at boot and every ten minutes stops with an error, so with MFA enabled logins may be taking the password alone. Files of the plugin may be damaged: a reboot unpacks them again. If this comes back, remove the plugin and install it again, enrolments are kept." \
+    >/dev/null 2>&1 && (umask 077; mkdir -p "${STAMP%/*}"; : > "$STAMP")
 exit 0

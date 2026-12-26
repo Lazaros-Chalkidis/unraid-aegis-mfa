@@ -1,7 +1,7 @@
 <?php
 /* ============================================================================
    AEGIS MFA
-   Copyright (C) 2026 Lazaros Chalkidis
+   Copyright (C) 2026-27 Lazaros Chalkidis
    License: GPLv3
    ========================================================================= */
 
@@ -191,12 +191,15 @@ function aegis_mfa_bypass_hash(string $user, ?int $now = null): string {
 }
 
 function aegis_mfa_consume_bypass_token(string $user, string $token, ?int $now = null): bool {
+    $now  = $now ?? time();
     $hash = aegis_mfa_bypass_hash($user, $now);
     if ($hash === '' || !password_verify($token, $hash)) return false;
 
     aegis_mfa_update_json(aegis_mfa_flash() . '/secrets.json',
-        function ($sec) use ($user) {
+        function ($sec) use ($user, $now) {
             unset($sec['users'][$user]['bypass_hash'], $sec['users'][$user]['bypass_until']);
+            $until = (int)($sec['users'][$user]['grace_until'] ?? 0);
+            if ($until > 0) $sec['users'][$user]['grace_until'] = max($until, $now + 3600);
             return $sec;
         });
     return true;

@@ -1,6 +1,6 @@
 /* ============================================================================
    AEGIS MFA
-   Copyright (C) 2026 Lazaros Chalkidis
+   Copyright (C) 2026-27 Lazaros Chalkidis
    License: GPLv3
    ========================================================================= */
 
@@ -45,10 +45,6 @@ function AegisMfaIcon(){
             g.appendChild(hole);
             svg.appendChild(g);
             img.parentNode.replaceChild(svg, img);
-
-            var iconColor = getComputedStyle(link).color || '#ccc';
-            svg.setAttribute('stroke', iconColor);
-            svg.setAttribute('fill', iconColor);
         }
     }
 

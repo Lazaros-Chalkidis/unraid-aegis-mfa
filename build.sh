@@ -1,7 +1,7 @@
 #!/bin/bash
 # ============================================================================
 # AEGIS MFA
-# Copyright (C) 2026 Lazaros Chalkidis
+# Copyright (C) 2026-27 Lazaros Chalkidis
 # License: GPLv3
 # =========================================================================
 
@@ -82,8 +82,10 @@ echo " Version : ${VERSION}"
 echo " Branch  : ${BRANCH}"
 echo "=============================================="
 
+TESTS="passed"
 if [[ "${SKIP_TESTS}" == "1" ]]; then
     echo "SKIP_TESTS=1 - test suite skipped by request."
+    TESTS="SKIPPED by request"
 elif ! command -v php &>/dev/null; then
     echo "----------------------------------------------------"
     echo " php not found on this machine: tests were SKIPPED."
@@ -91,6 +93,7 @@ elif ! command -v php &>/dev/null; then
     echo " Run ./tests/run-all.sh where PHP is available"
     echo " (the Unraid box will do) before you publish."
     echo "----------------------------------------------------"
+    TESTS="SKIPPED, no php here"
 elif [[ -f tests/run-all.sh ]]; then
     echo "Running test suite..."
     if ! bash tests/run-all.sh > /tmp/aegis-mfa-tests.log 2>&1; then
@@ -99,14 +102,21 @@ elif [[ -f tests/run-all.sh ]]; then
         exit 1
     fi
     echo "Tests passed: $(grep -c 'passed, 0 failed' /tmp/aegis-mfa-tests.log) suites"
+else
+    TESTS="SKIPPED, tests/run-all.sh is missing"
 fi
 
-rm -rf "${PACKAGE_DIR_TEMP}" "${PACKAGE_DIR_FINAL}"
-mkdir -p "${PACKAGE_DIR_TEMP}" "${PACKAGE_DIR_FINAL}"
+fail() {
+    echo "$1"
+    echo "Build aborted, the previous package and .plg were not touched."
+    exit 1
+}
+trap 'rm -rf "${PACKAGE_DIR_TEMP}"' EXIT
 
+rm -rf "${PACKAGE_DIR_TEMP}"
 PLUGIN_DEST="${PACKAGE_DIR_TEMP}/usr/local/emhttp/plugins/${PLUGIN_NAME}"
 mkdir -p "${PLUGIN_DEST}"
-cp -R source/* "${PLUGIN_DEST}/"
+cp -R source/* "${PLUGIN_DEST}/" && diff -r -x .DS_Store source "${PLUGIN_DEST}" || fail "source/ was not copied whole."
 
 echo "${VERSION}" > "${PLUGIN_DEST}/VERSION"
 
@@ -126,26 +136,26 @@ chmod 755 "${PLUGIN_DEST}/scripts/aegis-mfa-cron"
 
 FILENAME="${PLUGIN_NAME}-${VERSION}"
 PACKAGE_PATH="${PACKAGE_DIR_FINAL}/${FILENAME}.txz"
+PACKAGE_NEW="${PACKAGE_DIR_TEMP}/${FILENAME}.txz"
+PLG_NEW="${PACKAGE_DIR_TEMP}/${PLUGIN_NAME}.plg"
 
 echo "Creating package: ${FILENAME}.txz ..."
-find "${PACKAGE_DIR_TEMP}" -type d -exec chmod 755 {} \;
+find "${PACKAGE_DIR_TEMP}/usr" -type d -exec chmod 755 {} \;
 if tar --version 2>/dev/null | grep -q "GNU tar"; then
     TAR_OWNER=(--owner=0 --group=0 --numeric-owner)
 else
     TAR_OWNER=(--uid 0 --gid 0 --numeric-owner)
 fi
-tar "${TAR_OWNER[@]}" -C "${PACKAGE_DIR_TEMP}" -cJf "${PACKAGE_PATH}" usr
-
-if [[ ! -f "${PACKAGE_PATH}" ]]; then
-    echo "Package creation failed!"
-    exit 1
-fi
-echo "Package: $(du -h "${PACKAGE_PATH}" | cut -f1)  ->  ${PACKAGE_PATH}"
+tar "${TAR_OWNER[@]}" -C "${PACKAGE_DIR_TEMP}" -cJf "${PACKAGE_NEW}" usr || fail "tar did not finish."
+mkdir "${PACKAGE_DIR_TEMP}/check"
+tar -C "${PACKAGE_DIR_TEMP}/check" -xJf "${PACKAGE_NEW}" && diff -r "${PACKAGE_DIR_TEMP}/usr" "${PACKAGE_DIR_TEMP}/check/usr" \
+    || fail "The package does not unpack to what went into it."
+echo "Package: $(du -h "${PACKAGE_NEW}" | cut -f1), unpacked and compared"
 
 if command -v md5sum &>/dev/null; then
-    PACKAGE_MD5="$(md5sum "${PACKAGE_PATH}" | cut -d' ' -f1)"
+    PACKAGE_MD5="$(md5sum "${PACKAGE_NEW}" | cut -d' ' -f1)"
 elif command -v md5 &>/dev/null; then
-    PACKAGE_MD5="$(md5 -q "${PACKAGE_PATH}")"
+    PACKAGE_MD5="$(md5 -q "${PACKAGE_NEW}")"
 else
     echo "md5sum/md5 not found - MD5 will be empty in PLG!"
     PACKAGE_MD5=""
@@ -240,7 +250,7 @@ echo ""
 echo "----------------------------------------------------"
 echo " &name; (&branch; build) installed successfully."
 echo " Version : &version;"
-echo " Settings: Settings > Aegis MFA"
+echo " Settings: Settings > Aegis MFA Settings"
 echo ""
 echo " MFA is OFF until you enable it. Enabling starts a"
 echo " 24h dry-run so you can confirm it works before it"
@@ -281,8 +291,14 @@ rmdir /boot/config/plugins/&name; 2>/dev/null
 echo ""
 echo "----------------------------------------------------"
 echo " &name; has been removed."
-echo " The Unraid login files were restored to stock and"
-echo " password-only login is active again."
+if grep -qs AEGIS_MFA_ /usr/local/emhttp/auth-request.php /usr/local/emhttp/webGui/include/.login.php; then
+    echo " Some of its lines are still in the Unraid login files."
+    echo " They do nothing without the plugin and the next reboot"
+    echo " clears them. Password-only login is active again."
+else
+    echo " The Unraid login files were restored to stock and"
+    echo " password-only login is active again."
+fi
 echo ""
 echo " Your settings and 2FA enrolments were left in place:"
 echo "   /boot/config/plugins/&name;/"
@@ -296,9 +312,9 @@ echo ""'
 echo "Generating ${PLUGIN_NAME}.plg (${BRANCH} target)..."
 
 if [[ "$LOCAL_INSTALL" == "local" ]]; then
-    PACKAGE_B64="$(b64_nolf "${PACKAGE_PATH}")"
+    PACKAGE_B64="$(b64_nolf "${PACKAGE_NEW}")"
 
-    cat > "${PLUGIN_NAME}.plg" << EOF
+    cat > "${PLG_NEW}" << EOF || fail "The .plg was not written."
 <?xml version='1.0' standalone='yes'?>
 <!DOCTYPE PLUGIN [
  <!ENTITY name    "${PLUGIN_NAME}">
@@ -373,7 +389,7 @@ EOF
 
 else
 
-    cat > "${PLUGIN_NAME}.plg" << EOF
+    cat > "${PLG_NEW}" << EOF || fail "The .plg was not written."
 <?xml version='1.0' standalone='yes'?>
 <!DOCTYPE PLUGIN [
  <!ENTITY name      "${PLUGIN_NAME}">
@@ -439,8 +455,6 @@ EOF
 
 fi
 
-rm -rf "${PACKAGE_DIR_TEMP}"
-
 if [[ "$LOCAL_INSTALL" == "local" ]]; then EXPECTED_RUNNERS=5; else EXPECTED_RUNNERS=4; fi
 if command -v php &>/dev/null && php -r 'exit(class_exists("DOMDocument") ? 0 : 1);'; then
     php -r '
@@ -460,14 +474,14 @@ if command -v php &>/dev/null && php -r 'exit(class_exists("DOMDocument") ? 0 : 
             fwrite(STDERR, "PLG has $runners inline script blocks, expected {$argv[2]}. Refusing." . PHP_EOL);
             exit(1);
         }
-    ' "${PLUGIN_NAME}.plg" "${EXPECTED_RUNNERS}" || {
-        rm -f "${PLUGIN_NAME}.plg"
-        echo "Build aborted, the .plg was removed."
-        exit 1
-    }
+    ' "${PLG_NEW}" "${EXPECTED_RUNNERS}" || fail "The .plg did not pass its check."
 else
     echo "Note: no DOMDocument here, the .plg was not parsed. Build again where PHP has ext-xml."
 fi
+
+mkdir -p "${PACKAGE_DIR_FINAL}" && mv "${PACKAGE_NEW}" "${PACKAGE_PATH}" && mv "${PLG_NEW}" "${PLUGIN_NAME}.plg" \
+    || fail "The new package could not be moved into ${PACKAGE_DIR_FINAL}/."
+find "${PACKAGE_DIR_FINAL}" -type f ! -name "${FILENAME}.txz" -delete
 
 echo ""
 echo "Build complete!"
@@ -477,4 +491,5 @@ echo "   MD5     : ${PACKAGE_MD5}"
 echo "   Version : ${VERSION}"
 echo "   Branch  : ${BRANCH}"
 echo "   Min     : Unraid ${MIN_UNRAID}"
+echo "   Tests   : ${TESTS}"
 echo ""

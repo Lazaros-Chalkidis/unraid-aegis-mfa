@@ -1,7 +1,7 @@
 <?php
 /* ============================================================================
    AEGIS MFA
-   Copyright (C) 2026 Lazaros Chalkidis
+   Copyright (C) 2026-27 Lazaros Chalkidis
    License: GPLv3
    ========================================================================= */
 
@@ -115,6 +115,64 @@ function amfa_check_file(string $file, array $allFiles): void {
 
 foreach ($allFiles as $file) {
     amfa_check_file($file, $allFiles);
+}
+
+$page = amfa_read_php_source($srcRoot . '/AegisMfa.page');
+preg_match_all('/<div class="amfa-sec( amfa-closed)?" id="(\w+)">\s*<div class="amfa-sec-hd" role="button" tabindex="0" aria-expanded="(\w+)" aria-controls="(\w+)">/',
+    $page, $secs, PREG_SET_ORDER);
+t('every section of the settings page can be reached and opened with the keyboard', count($secs) === 6 && substr_count($page, '"amfa-sec-hd"') === 6);
+foreach ($secs as [, $closed, $id, $expanded, $body]) {
+    t("$id says whether it is open, and what it opens", $expanded === ($closed === '' ? 'true' : 'false')
+        && substr_count($page, '<div class="amfa-sec-bd" id="' . $body . '">') === 1);
+}
+
+t('both dialogs take the theme of the webGUI', preg_match_all('/<div id="amfa(Confirm|Credits)Modal" class="[^"]*\$amfaRootCls/', $page) === 2);
+$html = preg_replace('/<\?(php|=).*?\?>/s', '', $page);
+t('the settings page closes the divs it opens and no more', substr_count($html, '<div') === substr_count($html, '</div>'));
+
+$css   = file_get_contents($srcRoot . '/aegis-mfa.css');
+$shell = file_get_contents($srcRoot . '/include/AegisMfaShell.php');
+$vars = function (string $sel, ?string $from = null) use ($css): array {
+    preg_match('/^' . preg_quote($sel) . ' \{(.*?)^\}/ms', $from ?? $css, $m);
+    preg_match_all('/--amfa-([\w-]+):\s*([^;]+);/', $m[1], $v);
+    return array_combine($v[1], $v[2]);
+};
+$rgba = function (string $c): array {
+    if ($c[0] !== '#') return array_map('floatval', explode(',', substr($c, 5, -1)));
+    $hex = strlen($c) === 4 ? preg_replace('/\w/', '$0$0', $c) : $c;
+    return [hexdec(substr($hex, 1, 2)), hexdec(substr($hex, 3, 2)), hexdec(substr($hex, 5, 2)), 1];
+};
+$contrast = function (string $ink, string $paper) use ($rgba): float {
+    [$f, $b] = [$rgba($ink), $rgba($paper)];
+    $l = [0, 0];
+    foreach ([.2126, .7152, .0722] as $i => $weight) {
+        foreach ([$f[$i] * $f[3] + $b[$i] * (1 - $f[3]), $b[$i]] as $k => $x) {
+            $x /= 255;
+            $l[$k] += $weight * ($x <= .03928 ? $x / 12.92 : (($x + .055) / 1.055) ** 2.4);
+        }
+    }
+    return (max($l) + .05) / (min($l) + .05);
+};
+$dark  = $vars(':root');
+$light = array_merge($dark, $vars('.amfa-light'));
+foreach (['black' => $dark, 'white' => $light, 'azure' => array_merge($light, $vars('.amfa-theme-azure')),
+          'gray' => array_merge($dark, $vars('.amfa-theme-gray'))] as $theme => $v) {
+    $pale = [];
+    foreach (['c-text', 'c-text-mid', 'c-text-muted', 'c-text-faint', 't-accent', 't-red', 't-green', 't-blue'] as $ink) {
+        foreach (['panel-bg', 'sec-hd-bg', 'row-even', 'row-odd', 'ctrl-bg'] as $paper) {
+            if ($contrast($v[$ink], $v[$paper]) < 4.5) $pale[] = "$ink on $paper";
+        }
+    }
+    t("$theme: every text colour reads well on every background " . implode(', ', $pale), $pale === []);
+}
+foreach (['black', 'gray', 'white', 'azure'] as $theme) {
+    $v = $vars("body.amfa-th-$theme", $shell);
+    $pale = [];
+    foreach ([['tx', 'card'], ['sub', 'card'], ['mut', 'card'], ['err', 'card'], ['orange', 'card'],
+              ['sub', 'pg'], ['orange', 'pg'], ['in-tx', 'in-bg']] as [$ink, $paper]) {
+        if ($contrast($v[$ink], $v[$paper]) < 4.5) $pale[] = "$ink on $paper";
+    }
+    t("$theme: every text colour of the code prompt reads well " . implode(', ', $pale), $pale === []);
 }
 
 echo "\nrequires.test.php: {$pass} passed, {$fail} failed\n";

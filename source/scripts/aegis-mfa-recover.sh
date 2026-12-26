@@ -1,7 +1,7 @@
 #!/bin/bash
 # ============================================================================
 # AEGIS MFA
-# Copyright (C) 2026 Lazaros Chalkidis
+# Copyright (C) 2026-27 Lazaros Chalkidis
 # License: GPLv3
 # =========================================================================
 
@@ -91,7 +91,7 @@ fi
 say "------------------"
 if [[ $rc -eq 0 ]]; then
     say "Done. The Unraid login files are stock and MFA is disabled."
-    say "Log in with your password. Re-enable from Settings > Aegis MFA when ready."
+    say "Log in with your password. Re-enable from Settings > Aegis MFA Settings when ready."
 else
     say "Finished with warnings. If the login is still broken, the two files are:"
     say "  $AUTH"

@@ -1,6 +1,53 @@
 
 # Aegis MFA
 
+## Version 2026.12.26
+
+### Added
+- German, Greek, Spanish, French and Italian. The settings page, the code prompt, the setup wizard and the notifications follow the language chosen in Unraid. With any other language they stay in English
+- Forum Thread at the bottom of the settings page and in Credits opens the plugin's thread in the Unraid forum
+- Guide in Credits opens the plugin's guide on GitHub
+- An Unraid notification, and a line in the syslog, when the check that runs at boot and every ten minutes stops with an error. Until now it stopped without a word
+- `aegis-mfa status` prints the word of the Status card too
+- `aegis-mfa preflight` also looks at the files of the plugin itself
+
+### Fixed
+- A double click on "Use a passkey instead", or a second click while the browser was still waiting for the passkey, made the sign-in fail and counted as a wrong try. Five of those locked the address for fifteen minutes. The link now sends one request at a time
+- When the lock after too many wrong codes ran out, the code prompt stayed switched off. The page now switches itself on when the time is up
+- Reloading the code prompt after a wrong code sent the code once more and used up another try. A reload now sends nothing
+- With a file of the plugin missing or cut short, the login either took the password alone without any alert, or showed no code prompt and let nobody in. Every file the login needs is now checked at boot and every ten minutes, and those of the setup wizard too until root has enrolled. When one is damaged the login patches come out and the alert goes out
+- `aegis-mfa disable` ended with "MFA disabled" even when it could not save the switch, on a read-only flash drive for example, while the login kept asking for a code. It now says so, points to `recover.sh` and ends with exit code 1
+- `aegis-mfa enforce` with MFA switched off answered that it was enforcing or that a dry run had started, and that dry run could be over by the time MFA was enabled. It now changes nothing, says that MFA is off and ends with exit code 1. It also no longer claims a change it could not save
+- Disable MFA and removing the plugin said that the Unraid login files were restored even when one of them was not. Both now say so
+- An Unraid notification that could not be sent counted as sent. It is now tried again
+- Save passkey address wrote the address and the reverse proxy box in two steps, so a flash drive that failed in between kept half of the change. Now both are saved or none
+- The grace period ran while MFA was off: Sync accounts, a Reset or an opened setup link started it, and one that was already running went on. It could be over by the time MFA was enabled. The days now start with every Enable MFA
+- Opening a setup link cut the grace period of the account down to one hour, even with days of it left. It now adds time only when less than an hour is left
+- After a reboot, which ends every lock, the lockout history still showed time left and an Unlock button for some addresses, and Clear history would not remove them. Only a lock that holds now shows time left
+- After a reboot Clear history removed the expired rows and answered "Nothing to clear". It now counts the rows it removes
+- A row cleared from the lockout history could come back when the ten-minute save ran at the same moment
+- `aegis-mfa status` said "enforcing: yes" with MFA switched off, and the Status card read Dry-run even when the login patches were missing. Both now go by what the login does
+- The passkey address took `:443` and port numbers that do not exist, and the passkey buttons then disappeared. `:443` is now dropped, as browsers do, and a port above 65535 is refused
+- Sync accounts did not mention the accounts it removed when it also added some, and said that root was on the list when root was the one missing
+- The row of an account past its grace period pointed to a Reset button that is not there, and the question before Reset did not mention the passkeys. The end of the grace period now shows the time as well as the date
+- Add a passkey in a browser without passkeys ended in an error text of JavaScript. It now says that the browser does not support them
+- The sections of the settings page opened with a mouse only. Tab now stops at them, and Enter or Space opens and closes them
+- No button of the settings page showed that it had the keyboard focus, and neither did the Keep history switch. They now get an orange outline, and so do the sections and the dialogs. It shows up with the keyboard only
+- In the dialogs of the settings page Tab went on to the page behind them, Cancel lost the place on the page, and an Enter held a moment too long answered the question as well. Tab now stays inside, the focus goes back to the button that opened the dialog, and it takes a second press to confirm
+- Many texts of the settings page were too pale to read well, most of all the descriptions under the fields. In White and Azure so were the orange ones, and in Azure and Gray new backup codes and the setup link. Every text of the page and its dialogs now has the contrast that WCAG AA asks for, in all four themes
+- The orange and the red button of the dialogs are darker, so that their white label stands out. In Azure the label of the orange one disappeared under the mouse
+- Credits was dark in every theme. It now follows the theme of the webGUI like the rest of the page
+- The grey texts of the code prompt and the setup wizard and the error messages were too pale as well, and so was the orange in White and Azure. They now have the same contrast as the settings page
+- On a small phone the box that "Locked Out?" opens could start above the top of the screen. It now opens under the link
+- On a phone the setup wizard squeezed the secret into a narrow column next to the QR code. It is now under it, across the whole width
+- On a phone the arrow of a section covered the end of its description. It now has room of its own
+- On a phone the lockout history was cut off at the right, with the time left and the Unlock and Delete buttons out of reach. With a long IPv6 address in the list the same happened on a tablet. On a small screen each address now takes two lines
+- In the Azure and Gray themes the right edge of the settings page was off the screen in a window 769 to 900 pixels wide, a tablet held upright for example
+- In the Azure and Gray themes the menu on the left showed a cut-off "Aegi" for almost a second on every page, before the shield took its place
+- The shield in that menu was smaller than the icons around it, with one pixel of the name "Aegis MFA" showing beside it. It now has their size
+- In that menu the shield also stayed grey under the mouse, while the icons around it turn light, and after a click on it, it could stay light. It now changes like them
+- The pages said "1 attempts remaining", "1 backup codes left" and "in about 1 hours". They now say attempt, code and hour
+
 ## Version 2026.12.15
 
 ### Added

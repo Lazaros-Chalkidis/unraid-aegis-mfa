@@ -1,13 +1,27 @@
 <?php
 /* ============================================================================
    AEGIS MFA
-   Copyright (C) 2026 Lazaros Chalkidis
+   Copyright (C) 2026-27 Lazaros Chalkidis
    License: GPLv3
    ========================================================================= */
 
 require_once __DIR__ . '/strict.php';
 
-$work = sys_get_temp_dir() . '/aegis-mfa-install-' . getmypid();
+if (($argv[1] ?? '') === 'files') {
+    define('AEGIS_MFA_EMHTTP', $argv[2] . '/emhttp');
+    define('AEGIS_MFA_FLASH_DIR', $argv[2] . '/flash');
+    define('AEGIS_MFA_STATE_DIR', $argv[2] . '/state');
+    define('AEGIS_MFA_NOTIFY_BIN', $argv[2] . '/notify');
+    define('AEGIS_MFA_SESSION_DIR', $argv[2] . '/sessions');
+    define('AEGIS_MFA_GATE_PATH', $argv[2] . '/plugin/include/AegisMfaGate.php');
+    require $argv[2] . '/plugin/include/AegisMfaInstall.php';
+    $r = aegis_mfa_reconcile_patches();
+    aegis_mfa_notify_patch_state();
+    echo json_encode([$r['ok'], $r['reason'], aegis_mfa_patch_state()['state']]);
+    exit(0);
+}
+
+$work = work_dir('install');
 $emhttp = $work . '/emhttp';
 @mkdir($emhttp . '/webGui/include', 0700, true);
 @mkdir($work . '/flash', 0700, true);
@@ -265,15 +279,33 @@ chmod(AEGIS_MFA_NOTIFY_BIN, 0755);
 
 reset_files();
 enable_mfa(true);
+$NOTIFY = (string)file_get_contents(AEGIS_MFA_NOTIFY_BIN);
+$NSTAMP = AEGIS_MFA_STATE_DIR . '/notify.stamp';
+file_put_contents(AEGIS_MFA_NOTIFY_BIN, $NOTIFY . "exit 1\n");
 aegis_mfa_notify_patch_state();
+t('an alert that was not sent leaves no stamp', count(@file($NLOG) ?: []) === 1 && !is_file($NSTAMP));
+@unlink($NLOG);
+file_put_contents(AEGIS_MFA_NOTIFY_BIN, $NOTIFY);
+$um = umask(0);
+aegis_mfa_notify_patch_state();
+umask($um);
 $log = @file($NLOG) ?: [];
 t('notify alert fired once', count($log) === 1 && strpos($log[0], '-i alert') !== false);
 t('notify stamp written',    is_file(AEGIS_MFA_STATE_DIR . '/notify.stamp'));
+t('the stamp and the lock files are private', (fileperms($NSTAMP) & 0777) === 0600
+    && (fileperms(AEGIS_MFA_STATE_DIR . '/config.json.lock') & 0777) === 0600);
 aegis_mfa_notify_patch_state();
 t('notify de-duped', count(@file($NLOG) ?: []) === 1);
 
+$um = umask(0);
 $res = aegis_mfa_install();
+umask($um);
 t('notify precondition patched', ($res['ok'] ?? false) === true);
+t('so is the one that says the hold is ready', (fileperms(AEGIS_MFA_STATE_DIR . '/hold.ready') & 0777) === 0600);
+file_put_contents(AEGIS_MFA_NOTIFY_BIN, "#!/bin/sh\nexit 1\n");
+aegis_mfa_notify_patch_state();
+t('an all-clear that was not sent keeps the stamp', is_file($NSTAMP) && count(@file($NLOG) ?: []) === 1);
+file_put_contents(AEGIS_MFA_NOTIFY_BIN, $NOTIFY);
 aegis_mfa_notify_patch_state();
 $log = @file($NLOG) ?: [];
 t('notify all-clear fired',  count($log) === 2 && strpos($log[1], 'restored') !== false);
@@ -336,6 +368,121 @@ aegis_mfa_notify_patch_state();
 t('notify quiet when that file reads again and MFA is off', count(@file($NLOG) ?: []) === 8
     && !is_file(AEGIS_MFA_STATE_DIR . '/notify.stamp'));
 
+$SRC  = dirname(__DIR__) . '/source';
+$PLUG = $work . '/plugin';
+$whole = function () use ($SRC, $PLUG) {
+    wipe($PLUG);
+    mkdir($PLUG . '/include/vendor', 0700, true);
+    copy($SRC . '/challenge.view.php', $PLUG . '/challenge.view.php');
+    foreach (array_merge(glob($SRC . '/include/*.php'), glob($SRC . '/include/vendor/*.php')) as $f) {
+        copy($f, $PLUG . substr($f, strlen($SRC)));
+    }
+};
+$damage = function (string $f, string $how) use ($PLUG): void {
+    $p = "$PLUG/$f";
+    if ($how === 'missing') unlink($p);
+    else file_put_contents($p, $how === 'cut' ? substr((string)file_get_contents($p), 0, (int)(filesize($p) * .6)) : '');
+};
+$pass_files = function () use ($work, $NLOG): array {
+    @unlink($NLOG);
+    @unlink(AEGIS_MFA_STATE_DIR . '/notify.stamp');
+    exec(escapeshellarg(PHP_BINARY) . ' ' . escapeshellarg(__FILE__) . ' files ' . escapeshellarg($work) . ' 2>&1', $out, $rc);
+    return [$rc, json_decode(implode('', $out), true), @file($NLOG) ?: []];
+};
+reset_files();
+enable_mfa(true);
+$whole();
+t('plugin files: a whole copy is patched, no alert', $pass_files() === [0, [true, 'patched', 'full'], []]);
+$vanilla = [file_get_contents("$FX/auth-request.vanilla.php"), file_get_contents("$FX/login.vanilla.php")];
+foreach (['include/AegisMfaGate.php', 'include/AegisMfaTotp.php', 'include/AegisMfaWebauthn.php', 'include/AegisMfaEnroll.php',
+          'include/AegisMfaShell.php', 'challenge.view.php'] as $f) {
+    foreach (['missing', 'empty', 'cut'] as $how) {
+        $whole();
+        $damage($f, $how);
+        [$rc, $r, $log] = $pass_files();
+        t("plugin files: $f $how takes the patches out and alerts", $rc === 0 && $r === [false, 'plugin_files', 'none']
+            && [file_get_contents($AUTH), file_get_contents($LOGIN)] === $vanilla
+            && count($log) === 1 && strpos($log[0], 'files of the plugin are missing or damaged') !== false);
+        $whole();
+        $pass_files();
+    }
+}
+$secrets = AEGIS_MFA_FLASH_DIR . '/secrets.json';
+$wizard  = ['include/setup.php', 'include/AegisMfaQr.php', 'include/vendor/qrcode.php'];
+foreach ([['pending', time() + 9999], ['pending', time() - 9999]] as [$status, $until]) {
+    aegis_mfa_write_json($secrets, ['users' => ['root' => ['status' => $status, 'grace_until' => $until], 'media' => ['status' => 'enrolled']]]);
+    $state = aegis_mfa_user_status('root');
+    foreach ($wizard as $f) {
+        foreach (['missing', 'empty', 'cut'] as $how) {
+            $whole();
+            $damage($f, $how);
+            [$rc, $r, $log] = $pass_files();
+            t("plugin files: $f $how with root $state takes the patches out and alerts", $rc === 0 && $r === [false, 'plugin_files', 'none']
+                && count($log) === 1 && strpos($log[0], 'files of the plugin are missing or damaged') !== false);
+            $whole();
+            $pass_files();
+        }
+    }
+}
+aegis_mfa_write_json($secrets, ['users' => ['root' => ['status' => 'enrolled'], 'media' => ['status' => 'pending', 'grace_until' => 5]]]);
+foreach ($wizard as $f) {
+    $whole();
+    $damage($f, 'cut');
+    t("plugin files: $f cut does not touch the login of a root that is set up", $pass_files() === [0, [true, 'patched', 'full'], []]);
+}
+$whole();
+$damage('include/AegisMfaShell.php', 'cut');
+t('plugin files: a login file still counts for a root that is set up', $pass_files()[1] === [false, 'plugin_files', 'none']);
+unlink($secrets);
+$whole();
+$pass_files();
+$code = (string)file_get_contents($SRC . '/include/AegisMfaInstall.php');
+foreach (['Helpers', 'Totp', 'Webauthn', 'Gate', 'Enroll', 'Shell'] as $f) {
+    preg_match_all('/^function (\w+)\(/m', (string)file_get_contents("$SRC/include/AegisMfa$f.php"), $m);
+    t("plugin files: the check asks for the last function of AegisMfa$f.php", strpos($code, "'" . end($m[1]) . "'") !== false);
+}
+$end = 'aegis_mfa_shell_close($amfaFoot);';
+t('plugin files: and for the last line of the code page', strpos($code, "'$end'") !== false
+    && substr(rtrim((string)file_get_contents($SRC . '/challenge.view.php')), -strlen($end)) === $end);
+$end = 'aegis_mfa_shell_close();';
+$setup = rtrim((string)file_get_contents($SRC . '/include/setup.php'));
+t('plugin files: and for the last line of the wizard', strpos($code, "'$end'") !== false
+    && substr($setup, -strlen($end)) === $end && substr_count($setup, $end) === 1);
+preg_match_all('/^(?:function|class) (\w+)/m', (string)file_get_contents($SRC . '/include/AegisMfaQr.php'), $m);
+t('plugin files: and for the last function of AegisMfaQr.php', strpos($code, "function_exists('" . end($m[1]) . "')") !== false);
+preg_match_all('/^class (\w+)/m', (string)file_get_contents($SRC . '/include/vendor/qrcode.php'), $m);
+t('plugin files: and for the last class of the QR library', strpos($code, "class_exists('" . end($m[1]) . "', false)") !== false);
+t('plugin files: whole again, patched again', $pass_files() === [0, [true, 'patched', 'full'], []]);
+wipe($PLUG);
+
+if (is_executable('/bin/bash')) {
+    $CRON = $work . '/cron';
+    $shim = $work . '/bin';
+    @mkdir($shim, 0700, true);
+    file_put_contents($shim . '/logger', "#!/bin/sh\necho \"LOG \$*\" >> " . escapeshellarg($NLOG) . "\n");
+    chmod($shim . '/logger', 0755);
+    $cron = function (string $php) use ($CRON, $shim, $NLOG): array {
+        @unlink($NLOG);
+        file_put_contents($shim . '/php', "#!/bin/sh\n$php\n");
+        chmod($shim . '/php', 0755);
+        exec('PATH=' . escapeshellarg($shim) . ':$PATH /bin/bash ' . escapeshellarg($CRON) . ' 2>&1', $out, $rc);
+        clearstatcache();
+        return [$rc, $out, array_map(function ($l) { return explode(' ', $l)[0]; }, @file($NLOG) ?: [])];
+    };
+    file_put_contents($CRON, str_replace(['/usr/bin/php', '/var/local/aegis.mfa', '/usr/local/emhttp/webGui/scripts/notify'],
+        [$shim . '/php', AEGIS_MFA_STATE_DIR, AEGIS_MFA_NOTIFY_BIN], (string)file_get_contents($SRC . '/scripts/aegis-mfa-cron')));
+    @unlink($NSTAMP);
+    t('cron: a pass that ends well says nothing', $cron('exit 0') === [0, [], []] && !is_file($NSTAMP));
+    file_put_contents(AEGIS_MFA_NOTIFY_BIN, $NOTIFY . "exit 1\n");
+    t('cron: php that stops is logged, and an alert that was not sent is tried again', $cron('exit 255') === [0, [], ['LOG', '-e']]
+        && !is_file($NSTAMP) && $cron('exit 255') === [0, [], ['LOG', '-e']]);
+    file_put_contents(AEGIS_MFA_NOTIFY_BIN, $NOTIFY);
+    t('cron: php that stops is logged and alerted once', $cron('exit 255') === [0, [], ['LOG', '-e']]
+        && strpos((string)file_get_contents($NLOG), 'exit code 255') !== false && is_file($NSTAMP)
+        && (fileperms($NSTAMP) & 0777) === 0600 && $cron('exit 255') === [0, [], []]);
+    @unlink($NSTAMP);
+}
+
 reset_files();
 enable_mfa(false);
 $pfa = md5_file($AUTH); $pfl = md5_file($LOGIN);
@@ -344,6 +491,7 @@ t('preflight passes on vanilla', ($pf['ok'] ?? false) === true);
 t('preflight live untouched', md5_file($AUTH) === $pfa && md5_file($LOGIN) === $pfl);
 $names = array_column($pf['checks'], 'name');
 t('preflight ran both rehearsals', count(preg_grep('/^rehearsal:/', $names)) === 2);
+t('preflight looks at the files of the plugin', in_array('plugin_files', $names, true));
 t('preflight left no temp litter', glob(sys_get_temp_dir() . '/aegis-mfa-preflight-*') === []);
 
 file_put_contents($AUTH, str_replace('session_write_close();', 'session_wc();', file_get_contents($AUTH)));
@@ -739,18 +887,47 @@ $sw = aegis_mfa_switch_on();
 t('a refused switch on leaves a server that is already enabled as it is', $sw['ok'] === false && $flash() === $was && aegis_mfa_enabled());
 t('and lets go of the sessions it can no longer guard', !on_hold('plain') && get_session('plain') === $in);
 
+$list = function (string $db): array {
+    return $db === 'passwd'
+        ? ['root:x:0:0::/root:/bin/bash', 'lazaros:x:1000:100::/home/lazaros:/bin/bash', 'late:x:1001:100::/home/late:/bin/bash']
+        : ['root:$6$a$h:19000:0:99999:7:::', 'lazaros:$6$b$h:19000:0:99999:7:::', 'late:$6$c$h:19000:0:99999:7:::'];
+};
 reset_files();
 guard(['enabled' => false, 'enforce_after' => 5000, 'trust_lan' => ['10.0.0.0/24']]);
 seed();
 touch($flagFile);
-$sw = aegis_mfa_switch_on();
+$sw = aegis_mfa_switch_on($list);
 clearstatcache();
 t('switch on patches the login files and enables', $sw['ok'] === true && $sw['reason'] === '' && aegis_mfa_is_patched($AUTH)
     && aegis_mfa_is_patched($LOGIN) && is_file($STAMP) && aegis_mfa_enabled());
 t('switch on removes DISABLE.flag and says so', $sw['flag_removed'] === true && !is_file($flagFile));
 t('a dry run that has its date keeps it', aegis_mfa_config(true)['enforce_after'] === 5000);
-t('switch on holds the sessions that owe a code', $sw['sessions'] === ['held' => count($DUE) + 1, 'released' => 0]
-    && on_hold('plain') && !on_hold('verified') && is_array($sw['added']));
+t('switch on holds the sessions that owe a code', $sw['sessions'] === ['held' => count($DUE), 'released' => 0]
+    && on_hold('plain') && on_hold('fresh') && !on_hold('verified') && $sw['added'] === []);
+t('and not those of an account whose days start over', !on_hold('late') && aegis_mfa_user_status('late') === 'pending');
+
+$rootDate = function () use ($secFile): int { return (int)aegis_mfa_read_json($secFile)['users']['root']['grace_until']; };
+$kept = (string)file_get_contents($secFile);
+foreach (['switched off' => [false, false], 'held off by DISABLE.flag' => [true, true]] as $why => [$on, $flag]) {
+    foreach (['is long over' => -30 * 86400, 'has an hour left' => 3600] as $left => $rest) {
+        reset_files();
+        guard(['enabled' => $on, 'enforce_after' => 5000, 'grace_period_days' => 2]);
+        if ($flag) touch($flagFile);
+        clearstatcache();
+        aegis_mfa_write_json($secFile, ['users' => ['root' => ['status' => 'pending', 'grace_until' => time() + $rest]]]);
+        seed();
+        $sw = aegis_mfa_switch_on($list);
+        t("switch on starts the days over when MFA was $why and the date $left", $sw['ok'] === true && abs($rootDate() - time() - 2 * 86400) <= 2
+            && $sw['sessions']['held'] === 0 && !on_hold('plain'));
+    }
+}
+foreach (['is over' => -60, 'has an hour left' => 3600] as $left => $rest) {
+    $date = time() + $rest;
+    aegis_mfa_write_json($secFile, ['users' => ['root' => ['status' => 'pending', 'grace_until' => $date]]]);
+    aegis_mfa_switch_on($list);
+    t("switch on with MFA already on leaves a date that $left", $rootDate() === $date);
+}
+file_put_contents($secFile, $kept);
 
 wipe_sessions();
 reset_files();
@@ -783,6 +960,4 @@ wipe_sessions();
 reset_files();
 
 echo "\ninstall.test.php: {$pass} passed, {$fail} failed\n";
-
-exec('rm -rf ' . escapeshellarg($work));
 exit($fail === 0 ? 0 : 1);

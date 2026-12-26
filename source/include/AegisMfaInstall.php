@@ -1,7 +1,7 @@
 <?php
 /* ============================================================================
    AEGIS MFA
-   Copyright (C) 2026 Lazaros Chalkidis
+   Copyright (C) 2026-27 Lazaros Chalkidis
    License: GPLv3
    ========================================================================= */
 
@@ -126,6 +126,7 @@ function aegis_mfa_hold_stamp(bool $on): void {
     if (is_file($stamp)) return;
     @mkdir(dirname($stamp), 0700, true);
     @file_put_contents($stamp, (string)time());
+    @chmod($stamp, 0600);
 }
 
 function aegis_mfa_php_cli(): string {
@@ -248,7 +249,44 @@ function aegis_mfa_unpatch_file(array $spec): bool {
     return true;
 }
 
+function aegis_mfa_login_files_ok(): bool {
+    static $ok = null;
+    if ($ok !== null) return $ok;
+    try {
+        foreach (['Gate', 'Enroll', 'Shell'] as $f) @require_once __DIR__ . "/AegisMfa$f.php";
+    } catch (\Throwable $e) {
+        return $ok = false;
+    }
+    $last = ['aegis_mfa_clear_lockout_history', 'aegis_totp_uri', 'aegis_mfa_webauthn_record_use',
+             'aegis_mfa_backup_codes_remaining', 'aegis_mfa_consume_bypass_token', 'aegis_mfa_shell_close'];
+    $page = (string)@file_get_contents(__DIR__ . '/../challenge.view.php');
+    return $ok = array_filter($last, 'function_exists') === $last
+        && strpos($page, 'aegis_mfa_shell_close($amfaFoot);') !== false;
+}
+
+function aegis_mfa_wizard_files_ok(): bool {
+    static $ok = null;
+    if ($ok !== null) return $ok;
+    try {
+        @require_once __DIR__ . '/AegisMfaQr.php';
+    } catch (\Throwable $e) {
+        return $ok = false;
+    }
+    $page = (string)@file_get_contents(__DIR__ . '/setup.php');
+    return $ok = function_exists('aegis_qr_svg') && class_exists('QRBitBuffer', false)
+        && strpos($page, 'aegis_mfa_shell_close();') !== false;
+}
+
+function aegis_mfa_files_ok(): bool {
+    return aegis_mfa_login_files_ok()
+        && (aegis_mfa_user_status('root') === 'enrolled' || aegis_mfa_wizard_files_ok());
+}
+
 function aegis_mfa_install(): array {
+    if (!aegis_mfa_files_ok()) {
+        aegis_mfa_uninstall();
+        return ['ok' => false, 'reason' => 'plugin_files', 'state' => 'unpatched'];
+    }
     $specs = aegis_mfa_patch_specs();
 
     foreach ($specs as $spec) {
@@ -303,9 +341,10 @@ function aegis_mfa_reconcile_patches(int $idle = 0): array {
     return $res;
 }
 
-function aegis_mfa_switch_on(): array {
+function aegis_mfa_switch_on(?callable $getent = null): array {
     $res = ['ok' => false, 'reason' => '', 'flag_removed' => false, 'added' => [],
             'sessions' => ['held' => 0, 'released' => 0]];
+    $wasOn = aegis_mfa_enabled();
     $r = aegis_mfa_install();
     if (!$r['ok']) {
         aegis_mfa_sessions_sync();
@@ -325,8 +364,8 @@ function aegis_mfa_switch_on(): array {
         aegis_mfa_reconcile_patches();
         return $res;
     }
+    $res['added'] = aegis_mfa_sync_users($getent, null, !$wasOn)['added'];
     $res['sessions'] = aegis_mfa_sessions_sync();
-    $res['added'] = aegis_mfa_sync_users()['added'];
     return $res;
 }
 
@@ -414,19 +453,19 @@ function aegis_mfa_notify_patch_state(): void {
 
         if ($blind || ($enabled && (!$full || $lost))) {
             if (is_file($stamp)) return;
-            $why = 'MFA is enabled but the login patches are not active, so password-only login is in effect (fail-open). This usually follows an Unraid update that restructured the login files. Check Settings > Aegis MFA and the syslog for aegis-mfa entries.';
-            if ($full) $why = 'MFA is enabled but secrets.json on the flash drive cannot be read, so password-only login is in effect (fail-open). The file was left as it is. Fix it or remove it, then check Settings > Aegis MFA.';
-            if ($blind) $why = 'config.json on the flash drive cannot be read, so MFA counts as switched off and password-only login is in effect (fail-open). The file was left as it is. Fix it or remove it, then check Settings > Aegis MFA.';
+            $why = aegis_mfa_t('MFA is enabled but the login patches are not active, so password-only login is in effect (fail-open). This usually follows an Unraid update that restructured the login files. Check Settings > Aegis MFA Settings and the syslog for aegis-mfa entries.');
+            if (!aegis_mfa_files_ok()) $why = aegis_mfa_t('MFA is enabled but files of the plugin are missing or damaged, so password-only login is in effect (fail-open). A reboot unpacks them again. If this comes back, remove the plugin and install it again, enrolments are kept.');
+            if ($full) $why = aegis_mfa_t('MFA is enabled but {file} on the flash drive cannot be read, so password-only login is in effect (fail-open). The file was left as it is. Fix it or remove it, then check Settings > Aegis MFA Settings.', ['file' => 'secrets.json']);
+            if ($blind) $why = aegis_mfa_t('{file} on the flash drive cannot be read, so MFA counts as switched off and password-only login is in effect (fail-open). The file was left as it is. Fix it or remove it, then check Settings > Aegis MFA Settings.', ['file' => 'config.json']);
+            if (!aegis_mfa_notify(aegis_mfa_t('Aegis MFA is not protecting logins'), $why, 'alert')) return;
             @mkdir(dirname($stamp), 0700, true);
             @file_put_contents($stamp, (string)time());
-            aegis_mfa_notify('Aegis MFA is not protecting logins', $why, 'alert');
+            @chmod($stamp, 0600);
             return;
         }
-        if (is_file($stamp)) {
+        if (!is_file($stamp)) return;
+        if (!$enabled || aegis_mfa_notify(aegis_mfa_t('Aegis MFA protection restored'), aegis_mfa_t('The problem is gone and 2FA is enforced as configured again.'), 'normal')) {
             @unlink($stamp);
-            if ($enabled && $full) {
-                aegis_mfa_notify('Aegis MFA protection restored', 'The problem is gone and 2FA is enforced as configured again.', 'normal');
-            }
         }
     } catch (\Throwable $e) {
         @error_log('aegis-mfa notify: ' . $e->getMessage());
@@ -454,6 +493,9 @@ function aegis_mfa_preflight(): array {
     } else {
         $add('unraid_version', version_compare($ver, '7.3.1', '>='), $ver);
     }
+
+    $whole = aegis_mfa_login_files_ok() && aegis_mfa_wizard_files_ok();
+    $add('plugin_files', $whole, $whole ? 'complete' : 'missing or damaged');
 
     $vanilla = [];
     foreach (aegis_mfa_patch_specs() as $spec) {

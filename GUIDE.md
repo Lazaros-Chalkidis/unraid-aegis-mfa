@@ -13,12 +13,19 @@ page, opens it too.
 
 ![The shield in the header bar and Aegis MFA Settings under User Utilities](mockups/01-where-it-lives.svg)
 
+The page, the code prompt, the setup wizard and the notifications are in the
+language chosen under Settings > Display Settings: German, Greek, Spanish,
+French, Italian or English. With any other language they are in English. This
+guide uses the English names.
+
 ## The settings page
 
 A switch at the top right, four cards and six sections. **Account enrolment**
 is open when the page loads and the other five start folded. Click a heading
-to open it. There is no Apply for the whole page. Each button does its job
-at once, and some of them ask first.
+to open it. With the keyboard, Tab moves from one control to the next, Enter
+or Space opens a heading, and an orange outline shows where you are. There is
+no Apply for the whole page. Each button does its job at once, and some of
+them ask first.
 
 ![The settings page](mockups/02-the-settings-page.svg)
 
@@ -197,9 +204,9 @@ While the codes of an account are locked, its row shows **Codes locked**
 next to the badge, the minutes that are left and an **Unlock** button. More
 on that under Wrong codes and lockouts.
 
-**Sync accounts** compares the list with the accounts of Unraid. That happens
-by itself at boot and every ten minutes, so the button is for when you would
-sooner not wait.
+**Sync accounts** compares the list with the accounts of Unraid. While the
+plugin is on, that happens by itself at boot and every ten minutes, so the
+button is for when you would sooner not wait.
 
 Under the buttons are the ways the account signs in: **Authenticator app**,
 and one chip for each passkey. The chip carries the name of the passkey, a
@@ -287,9 +294,11 @@ days unless you change it, and the box takes 0 to 90. While they last the
 setup card has its "Not now" link. After that the card stays until the account
 is set up, and the badge reads Locked.
 
-The days count from the moment the account lands on the list, which is the
-first Enable MFA or a Reset. A new number is used the next time that happens.
-It does not move a date that is already set.
+The days count from Enable MFA or from a Reset. They do not run while the
+plugin is off: Enable MFA starts them over for every account that is not set
+up yet, also after a Sync accounts or a Reset pressed in the meantime. A new
+number is used the next time the count starts. It does not move a date that is
+already set.
 
 ## Wrong codes and lockouts
 
@@ -301,8 +310,9 @@ Wrong codes are counted twice.
 | Per account, from all addresses together | 20 wrong codes within 15 minutes | The codes of that account, from everywhere. Passkeys keep working. | 15 minutes |
 
 While a lock holds, the code prompt opens with "Too many attempts. Try again
-in 15 min." and its box is switched off. A sign-in that goes through sets the
-count of its address back to zero.
+in 15 min." and its box is switched off. When the time is up the page switches
+it on again by itself. A sign-in that goes through sets the count of its address
+back to zero.
 
 The second count is for an attempt spread over many addresses, where none of
 them reaches 5. Nobody gets as far as the code prompt without the password,
@@ -326,7 +336,8 @@ is one row per address and room for 100.
 
 **Keep history** decides one thing, whether the list is still there after a
 reboot. The counting lives in memory, so a reboot ends every lock and sets
-every count to zero, with the switch on or off.
+every count to zero, with the switch on or off. The rows that are still there
+then read expired.
 
 ## Behind a reverse proxy
 
@@ -352,13 +363,14 @@ request that comes from it without a usable header is asked for the code.
 
 ## Notifications
 
-Three messages go out through Unraid's own notifications, under the name
+Four messages go out through Unraid's own notifications, under the name
 Aegis MFA. Where they end up, in the webGUI, by email or through an agent, is
 set in Unraid's **Settings > Notification Settings**.
 
 | Subject | Level | Sent when |
 |---------|-------|-----------|
-| Aegis MFA is not protecting logins | alert | The plugin is on and the login is not asking: its lines are missing from Unraid's login files, or one of its two files on the flash drive cannot be read. Once for each time it happens. |
+| Aegis MFA is not protecting logins | alert | The plugin is on and the login is not asking: its lines are missing from Unraid's login files, one of its two files on the flash drive cannot be read, or a file of the plugin itself is missing or damaged. Once for each time it happens. |
+| Aegis MFA cannot run its check | alert | The check at boot and every ten minutes stops with an error, most likely over a damaged file of the plugin. Until it runs again, the login may be taking the password alone. |
 | Aegis MFA protection restored | normal | That problem is gone. |
 | Aegis MFA locked the sign-in codes for root | alert | 20 wrong codes hit the account limit. Once a day for each account. |
 
@@ -373,17 +385,30 @@ Not protecting and the alert above goes out. That is on purpose: a login
 without the second step is better than a login that does not open. It takes a
 new version of the plugin to follow such a change.
 
+## When a file of the plugin is damaged
+
+At boot and every ten minutes the plugin also looks at the files its own login
+steps need, and at those of the setup wizard for as long as root is not set up.
+If one is missing or cut short, because memory ran out while the plugin was
+being unpacked for example, it takes its lines out of Unraid's login files and
+sends an alert. The login then asks for the password only, instead of showing
+an empty page in the place of the code prompt or the wizard.
+
+A reboot unpacks the plugin again. If the alert comes back, remove the plugin
+and install it again. The enrolments are kept, and the plugin is switched off
+until you press Enable MFA.
+
 ## The command line
 
 `aegis-mfa` works over SSH and on the console of the server.
 
 | Command | What it does |
 |---------|--------------|
-| `aegis-mfa status` | Says whether the plugin is on and enforcing, the state of the login files, the trusted networks and proxies, and each account with a note when its codes are locked. When `DISABLE.flag` is what keeps it off, the first line says so. |
-| `aegis-mfa disable` | Switches the plugin off and restores the login. |
+| `aegis-mfa status` | Says whether the plugin is on and enforcing, the word of the Status card, the state of the login files, the trusted networks and proxies, and each account with a note when its codes are locked. When `DISABLE.flag` is what keeps it off, the first line says so. |
+| `aegis-mfa disable` | Switches the plugin off and restores the login. When it cannot, it says so, names `recover.sh` and ends with exit code 1. |
 | `aegis-mfa enable` | Switches it on, as the button does: with the 24-hour dry run on a server that never had one, and removing a `DISABLE.flag` that is in the way. When the login files cannot be changed it leaves everything as it was and ends with exit code 1. |
-| `aegis-mfa enforce now` | Ends the dry run. |
-| `aegis-mfa enforce 24h` | Starts a dry run of that many hours, also on a server that already had one. |
+| `aegis-mfa enforce now` | Ends the dry run. The plugin has to be on: when it is off, nothing is changed and the exit code is 1. |
+| `aegis-mfa enforce 24h` | Starts a dry run of that many hours, also on a server that already had one. The plugin has to be on for this one too. |
 | `aegis-mfa unlock root` | Clears the wrong codes counted against that account. |
 | `aegis-mfa proxies` | Shows the reverse proxies. With addresses after it, it sets them. With `none`, it clears them. |
 | `aegis-mfa preflight` | Tries the changes to the login files on copies and reports whether this server is fit to switch the plugin on. It changes nothing. |
@@ -468,15 +493,17 @@ wizard is used up. Wait for the app to show the next one.
 **Enable MFA answers "Could not enable".** Unraid's login files are not in
 the shape the plugin knows, or another plugin has changed them. Nothing was
 changed and the plugin stays off. `aegis-mfa enable` answers the same way.
-`aegis-mfa preflight` says which check fails.
+`aegis-mfa preflight` says which check fails. When the answer names files of the
+plugin instead, see When a file of the plugin is damaged.
 
 **"Too many attempts."** Wait for the minutes it names, or lift the lock as
 described under Wrong codes and lockouts.
 
-**No passkey button.** Passkeys show only on the passkey address. Compare the
-address in the browser with the one saved under Passkeys, and check the
-reverse proxy box if a proxy handles HTTPS. When the settings page is open
-from another address, a line under the accounts says so.
+**No passkey button.** Passkeys show only on the passkey address, and at the
+login only in a browser that supports them. Compare the address in the browser
+with the one saved under Passkeys, and check the reverse proxy box if a proxy
+handles HTTPS. When the settings page is open from another address, a line
+under the accounts says so.
 
 **Everyone who comes through the proxy is locked out together.** See Behind a
 reverse proxy.
@@ -486,4 +513,5 @@ was reloaded, or the same page is open in two tabs. Nothing was changed.
 Press the button again.
 
 For anything else, the **Support** link at the bottom of the settings page
-opens the issue tracker.
+opens the issue tracker, and **Forum Thread** the plugin's thread in the Unraid
+forum.

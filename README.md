@@ -36,8 +36,9 @@ The whole design is built around one rule: a fault must never lock you out. Ever
 - Audit trail: Every success and every failure goes to the syslog with the account, the source IP and which credential was used, so a backup code stands out from an app code without opening any file
 - Fail-open by design: Corrupt config, a missing file, an Unraid update, an uninstall gone wrong. Every one of them ends with MFA off and password-only login, never with a locked door
 - Self-healing: A boot hook and a ten-minute cron re-apply the login patches if an Unraid update removes them
-- Watchdog alert: An Unraid notification fires if MFA is on but the login patches are missing, and once more when protection returns
+- Watchdog alert: An Unraid notification fires if MFA is on but the login patches are missing or a file the login needs is damaged, and once more when protection returns
 - Ways back in: Backup codes, `aegis-mfa disable` over SSH or the local console, the pure-bash `recover.sh` for when even that will not run, and a `DISABLE.flag` file on a USB boot drive
+- Languages: The settings page, the code prompt, the setup wizard and the notifications follow the language chosen in Unraid: German, Greek, Spanish, French or Italian, and English for every other one. The command line and the syslog stay in English
 
 **Login and setup**
 
@@ -149,7 +150,7 @@ The dry-run exists so that a clock problem, a mistyped secret, or an unexpected 
 - Enable / Disable: The master switch. Disabling removes the login patches immediately. Enabling also removes a `DISABLE.flag` left on the flash drive, which the page names at the top while it is there
 - Enforce now: End the 24-hour dry-run early, once you have confirmed it works
 - Trusted LAN: Networks that skip the code prompt, one CIDR or IP per line, IPv4 and IPv6. The password is still required. When the address you are on is on the list, the page says so at the top, since an exempt browser otherwise looks identical to a protected one. An entry ending in /0 covers every address and is not saved: to stop asking for codes, disable MFA instead. One that an earlier version saved stays in force until the next Save, and until then the page says so in red at the top and Status reads Not protecting
-- Grace period: How many days root has to enrol after the first sync before the setup screen becomes mandatory, from 0 to 90. Two by default, and worth keeping short: while the window is open, anyone with the password can reach the wizard, so enrol as soon as you turn MFA on
+- Grace period: How many days root has to enrol before the setup screen becomes mandatory, from 0 to 90. They count from Enable MFA or a Reset, and not while MFA is off: turning it back on starts them over. Two by default, and worth keeping short: while the window is open, anyone with the password can reach the wizard, so enrol as soon as you turn MFA on
 - Passkeys: The address (e.g. `https://tower.mydomain.com`) passkeys are bound to, blank by default. Set it to whichever address you use over HTTPS and the setup wizard offers "Passkey" as a method alongside the authenticator app; open the settings page from that same address to add, rename, or remove passkeys per account. A passkey is named when you add it, and the pencil on it changes the name later. An account that has only a passkey gets an "Add an authenticator app" button on its row. Other addresses keep working with the code and backup codes, just not a passkey. If something in front of Unraid terminates HTTPS and forwards plain HTTP to it (Nginx Proxy Manager, Traefik, a Cloudflare Tunnel), tick "Behind an HTTPS-terminating reverse proxy" so the passkey buttons appear; the passkey check itself still verifies the real address your browser reports
 - Lockout history: Blocked addresses, with Unlock to release one now, Delete for a spent entry and Clear for every expired one. Unlock also clears the wrong codes counted against that row's account. The Keep history switch controls whether they survive a reboot, nothing else
 - Account row: New backup codes, a 2FA reset, or a one-time setup link for when the authenticator is lost. Open the link after signing in with the password: opened earlier, it lands on the login page and has to be opened again. The code prompt says when a link is waiting. A reset, like finishing the setup wizard, signs the account out of every other browser. While an account's codes are locked its row says so, with the minutes left and an Unlock button. Accounts that cannot sign in to the webGUI have none of these
@@ -169,12 +170,12 @@ The settings page is behind the code prompt like every other page. It carries th
 
 The CLI is on the PATH as `aegis-mfa` and works over SSH or the local console:
 
-- `aegis-mfa status` - enabled and enforcing state, patch state, every account's MFA status and whether its codes are locked. It also says when `DISABLE.flag` is what keeps MFA off
-- `aegis-mfa enable` / `aegis-mfa disable` - the same switches as the settings page, including the dry-run on a server that never had one. When the login files cannot be patched, `enable` changes nothing and ends with exit code 1
-- `aegis-mfa enforce [now|Nh]` - end the dry-run now, or (re)start one of N hours
+- `aegis-mfa status` - enabled and enforcing state, the word of the Status card, patch state, every account's MFA status and whether its codes are locked. It also says when `DISABLE.flag` is what keeps MFA off
+- `aegis-mfa enable` / `aegis-mfa disable` - the same switches as the settings page, including the dry-run on a server that never had one. When the login files cannot be patched, `enable` changes nothing and ends with exit code 1. When `disable` cannot switch MFA off, it ends with exit code 1 too and names `recover.sh`
+- `aegis-mfa enforce [now|Nh]` - end the dry-run now, or (re)start one of N hours. With MFA off it changes nothing and ends with exit code 1
 - `aegis-mfa proxies [none|address ...]` - show, set or clear the reverse proxy addresses, see "Scope and limits"
 - `aegis-mfa unlock <account>` - clear the wrong codes counted against an account, for when its codes are locked
-- `aegis-mfa preflight` - readiness report before enabling: anchors, lint, a full rehearsal on copies. Live files are never touched
+- `aegis-mfa preflight` - readiness report before enabling: the plugin's own files, anchors, lint, a full rehearsal on copies. Live files are never touched
 - `aegis-mfa reconcile` - run the boot and cron consistency check right now
 - `aegis-mfa users` - every account with the exact rule that lists or skips it, for when something is missing from Sync accounts
 
@@ -187,6 +188,8 @@ That means two Unraid files carry small hooks: one in `auth-request.php` and two
 Before either file is touched, its structure is checked: each insertion point must appear exactly once, the file must carry the signatures we expect, and nothing else may have patched it already. A file that fails any of those is left alone and MFA stays off. This is a structural check, not a checksum, which means a new Unraid point release that touches these files cosmetically still works, while a release that genuinely restructures them is refused instead of guessed at.
 
 The patches are re-applied by two independent mechanisms: an event hook at boot and a cron entry every ten minutes. If an Unraid update replaces the login files, the patch is restored automatically. If it replaces them with something we do not recognise, the surviving patch is removed too, so the login is never left half-wired.
+
+The same two look at the plugin's own files first: everything the login needs has to load, down to its last function, and so does the setup wizard until root has enrolled. If a file is missing or cut short, by an install that ran out of memory for example, the patches come out and an Unraid notification says so. Without that, a damaged code prompt would let nobody in, and a damaged wizard would keep out an account past its grace period. If the check itself stops with an error, the scripts around it write a line to the syslog and send a notification of their own.
 
 Codes are standard TOTP (RFC 6238, SHA1, 6 digits, 30 seconds) with a one-step window either side, which tolerates about thirty seconds of clock drift. A code is compared in constant time, and the step it matched is recorded, so the same code cannot be used twice. Backup codes are bcrypt-hashed and single-use. Secrets and backup codes live on the boot device. The lockout counters live in RAM, so a wrong code never writes to the boot device, however many there are. A sign-in that passes writes once, to record what it used. The lockout history, when you keep it, is a snapshot the ten-minute cron writes, and only when the set has actually changed.
 
@@ -211,14 +214,26 @@ The four passkey endpoints (`webauthn.*.php`) are the only places in this plugin
 ./build.sh "" local         # local build (embeds .txz in .plg)
 ```
 
-The build runs the test suite first and refuses to package if anything fails. A plugin that sits in the login path does not ship on a red test run.
+The build runs the test suite first and refuses to package if anything fails. A plugin that sits in the login path does not ship on a red test run. It then unpacks the new package and compares it with what went in, and `packages/` and the `.plg` are replaced only when the two match. The last line of the output says whether the tests ran.
 
 ### Tests
 ```bash
 ./tests/run-all.sh
 ```
 
-Hundreds of checks across nine suites, none of which need an Unraid box: TOTP against the RFC 6238 and RFC 4226 vectors, WebAuthn (CBOR decoding against RFC 8949 vectors, COSE/ES256 signature verification against a real generated keypair, full registration and assertion ceremonies, sign-count replay rejection), a static require-completeness check that parses every source file's actual `require_once` chain and flags any `aegis_*()` call nothing in that chain defines (the exact bug class a function-level unit test can't see, since the test file supplies its own requires rather than the shipped file's), the helpers (including a real two-process `flock` contention test), the gate's decision matrix and every fail-open path, the installer against throwaway copies of the two Unraid files (patch, rollback, atomicity, simulated OS updates), the enrolment state machine for both methods, the QR encoder, whose output is decoded back with zxing-cpp (OpenCV as the fallback) to prove it actually scans, and the pure-bash recovery script against real patched fixtures.
+Hundreds of checks across ten suites, none of which need an Unraid box: TOTP against the RFC 6238 and RFC 4226 vectors, WebAuthn (CBOR decoding against RFC 8949 vectors, COSE/ES256 signature verification against a real generated keypair, full registration and assertion ceremonies, sign-count replay rejection), a static require-completeness check that parses every source file's actual `require_once` chain and flags any `aegis_*()` call nothing in that chain defines (the exact bug class a function-level unit test can't see, since the test file supplies its own requires rather than the shipped file's), the helpers (including a real two-process `flock` contention test), the gate's decision matrix and every fail-open path, the installer against throwaway copies of the two Unraid files (patch, rollback, atomicity, simulated OS updates), the enrolment state machine for both methods, the QR encoder, whose output is decoded back with zxing-cpp (OpenCV as the fallback) to prove it actually scans, the language files (every text of the code in each of them, with the same names in braces, and English wherever one is missing), and the pure-bash recovery script against real patched fixtures.
+
+### Translations
+
+The texts are in `source/languages/`, one file per language, named with the code that Unraid uses for it. To add one, copy `de_DE.js` to `nl_NL.js`, for example, and translate the right-hand side of each line. The left-hand side is the English text, and it stays as it is. So do the names in braces, such as `{user}`. A text that is missing or empty shows in English, and so does everything in a language without a file.
+
+```bash
+php tests/i18n.test.php
+```
+
+It checks every file in that folder and names each text that is missing, left over or has a name in braces changed.
+
+In the code, `aegis_mfa_t()` returns a text, `aegis_mfa_e()` the same escaped for HTML, and `aegis_mfa_h()` puts markup of the plugin where the braces are. PHP also prints the texts that JavaScript shows. The code prompt cannot load a language file in the browser, because until the second factor passes every request is answered with the code prompt.
 
 ### Project structure
 
@@ -247,6 +262,7 @@ unraid-aegis-mfa/
 │   ├── images/                   the author and contributor avatars, the plugin mark is inline SVG
 │   ├── js/
 │   │   └── aegis-mfa-header.js   draws the header icon as line art
+│   ├── languages/                the translations, one file per language
 │   ├── AegisMfa.page             Settings > Aegis MFA Settings
 │   ├── AegisMfaIcon.page         defines the icon class for the Plugins page
 │   ├── challenge.view.php        the code prompt
@@ -279,7 +295,7 @@ unraid-aegis-mfa/
 
 ## License
 
-Copyright (C) 2026 Aegis MFA Unraid Plugin - Lazaros Chalkidis
+Copyright (C) 2026-27 Aegis MFA Unraid Plugin - Lazaros Chalkidis
 
 Licensed under the GNU General Public License v3.0 or later (GPL-3.0-or-later). See the `LICENSE` file for the full text.
 

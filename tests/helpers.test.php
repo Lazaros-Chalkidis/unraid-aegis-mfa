@@ -1,7 +1,7 @@
 <?php
 /* ============================================================================
    AEGIS MFA
-   Copyright (C) 2026 Lazaros Chalkidis
+   Copyright (C) 2026-27 Lazaros Chalkidis
    License: GPLv3
    ========================================================================= */
 
@@ -30,8 +30,17 @@ if (($argv[1] ?? '') === 'writer') {
     exit(0);
 }
 
-$work = sys_get_temp_dir() . '/aegis-mfa-test-' . getmypid();
-@mkdir($work, 0700, true);
+if (($argv[1] ?? '') === 'flush') {
+    define('AEGIS_MFA_FLASH_DIR', $argv[2] . '/flash');
+    define('AEGIS_MFA_STATE_DIR', $argv[2] . '/state');
+    require __DIR__ . '/../source/include/AegisMfaHelpers.php';
+    echo "ready\n";
+    aegis_mfa_flush_lockout_history();
+    echo "done\n";
+    exit(0);
+}
+
+$work = work_dir('helpers');
 define('AEGIS_MFA_FLASH_DIR', $work . '/flash');
 define('AEGIS_MFA_STATE_DIR', $work . '/state');
 define('AEGIS_MFA_NOTIFY_BIN', $work . '/notify');
@@ -487,6 +496,49 @@ t('sync drops removed',    $r3['removed'] === ['media']);
 t('removed user gone',     aegis_mfa_user_status('media', 4000) === 'none');
 t('other users survive',   aegis_mfa_user_status('root', 4000) === 'enrolled');
 
+$keepSync = (string)file_get_contents($SECRETS);
+$SYNCCFG  = AEGIS_MFA_FLASH_DIR . '/config.json';
+$onOff = function (bool $on) use ($SYNCCFG) {
+    aegis_mfa_write_json($SYNCCFG, ['enabled' => $on, 'grace_period_days' => 7]);
+    aegis_mfa_config(true);
+};
+$rec = function (string $u) use ($SECRETS) { return aegis_mfa_read_json($SECRETS)['users'][$u] ?? null; };
+aegis_mfa_write_json($SECRETS, ['version' => 1, 'users' => ['lazaros' => ['seen_at' => 900], 'media' => ['status' => 'pending', 'grace_until' => 5000]]]);
+$onOff(false);
+$ro = aegis_mfa_sync_users($fixture, 1000);
+sort($ro['added']);
+t('sync while off lists the accounts', $ro['added'] === ['lazaros', 'root'] && $rec('root') === ['status' => 'pending', 'grace_until' => 0]
+    && $rec('lazaros') === ['seen_at' => 900, 'status' => 'pending', 'grace_until' => 0]);
+t('sync while off starts no countdown', aegis_mfa_user_status('root', 1000 + 365 * 86400) === 'pending');
+t('sync while off leaves a date that is set', $rec('media')['grace_until'] === 5000);
+touch($SECRETS, 1000);
+clearstatcache();
+t('a second sync while off changes nothing', aegis_mfa_sync_users($fixture, 2000)['added'] === [] && filemtime($SECRETS) === 1000);
+$onOff(true);
+$ro = aegis_mfa_sync_users($fixture, 3000);
+t('the first sync with MFA on starts it', $ro['added'] === [] && $rec('root')['grace_until'] === 3000 + 7 * 86400
+    && $rec('lazaros')['grace_until'] === 3000 + 7 * 86400 && $rec('media')['grace_until'] === 5000);
+aegis_mfa_sync_users($fixture, 4000);
+t('and the next one does not move it', $rec('root')['grace_until'] === 3000 + 7 * 86400);
+aegis_mfa_write_json($SECRETS, ['version' => 1, 'users' => ['root' => ['status' => 'pending', 'grace_until' => 0]]]);
+aegis_mfa_write_json($SYNCCFG, ['enabled' => true, 'grace_period_days' => 0]);
+aegis_mfa_config(true);
+aegis_mfa_sync_users($fixture, 3000);
+t('zero days is still a date', $rec('root')['grace_until'] === 3000 && aegis_mfa_user_status('root', 3001) === 'locked');
+$onOff(false);
+t('nobody is locked while MFA is off', aegis_mfa_user_status('root', 3001) === 'pending');
+$onOff(true);
+$kept = ['status' => 'enrolled', 'secret' => 'S'];
+aegis_mfa_write_json($SECRETS, ['version' => 1, 'users' => ['root' => $kept, 'lazaros' => ['status' => 'pending', 'grace_until' => 500, 'seen_at' => 7],
+    'media' => ['status' => 'pending', 'grace_until' => 9000]]]);
+aegis_mfa_sync_users($fixture, 6000);
+t('a plain sync moves no date, passed or not', $rec('lazaros')['grace_until'] === 500 && $rec('media')['grace_until'] === 9000);
+aegis_mfa_sync_users($fixture, 6000, true);
+t('a restart gives every pending account its days again', $rec('lazaros') === ['status' => 'pending', 'grace_until' => 6000 + 7 * 86400, 'seen_at' => 7]
+    && $rec('media')['grace_until'] === 6000 + 7 * 86400);
+t('and leaves an enrolled one alone', $rec('root') === $kept);
+file_put_contents($SECRETS, $keepSync);
+
 $empty = function (string $db): array { return []; };
 $syncBefore = aegis_mfa_read_json(AEGIS_MFA_FLASH_DIR . '/secrets.json');
 $rg = aegis_mfa_sync_users($empty, 5000);
@@ -759,6 +811,8 @@ putenv('AMFA_RC=3');
 aegis_mfa_record_failure('10.5.0.7', 'root', 7000 + 3 * 86400, true);
 t('lock notice: a script that fails is reported as not sent', aegis_mfa_account_lock_alert('root') === false && count($nsent()) === 6);
 putenv('AMFA_RC');
+t('lock notice: and the next lock of that day sends it', aegis_mfa_account_lock_alert('root') === true && count($nsent()) === 7
+    && aegis_mfa_account_lock_alert('root') === false && count($nsent()) === 7);
 @unlink($NLOG);
 @unlink(aegis_mfa_lockout_path());
 file_put_contents(AEGIS_MFA_FLASH_DIR . '/config.json', $cfgKeep);
@@ -784,7 +838,7 @@ for ($i = 0; $i < 3; $i++) aegis_mfa_record_failure('10.0.0.14', 'root', 9700);
 aegis_mfa_flush_lockout_history();
 @unlink(aegis_mfa_lockout_path());
 $live = array_column(aegis_mfa_lockout_history(9800), 'remaining', 'ip');
-t('flash row still shows a lock after a restart', ($live['10.0.0.14'] ?? 0) > 0);
+t('a restart ends the lock, and the flash row says so', ($live['10.0.0.14'] ?? -1) === 0 && !aegis_mfa_is_locked('10.0.0.14', 9800));
 t('unlock works on a flash-only row', aegis_mfa_unlock_ip('10.0.0.14', 9800) === true);
 $live = array_column(aegis_mfa_lockout_history(9800), 'remaining', 'ip');
 t('flash-only row kept, expired', ($live['10.0.0.14'] ?? -1) === 0 && count($live) === 2);
@@ -793,11 +847,48 @@ t('unlock reaches the flash with the next flush', aegis_mfa_flush_lockout_histor
 @unlink(aegis_mfa_lockout_path());
 @unlink(aegis_mfa_history_path());
 
+$row = function (int $at) { return ['count' => 3, 'locked_at' => $at, 'locked_until' => $at + 900, 'username' => 'root']; };
+aegis_mfa_write_json(aegis_mfa_history_path(), ['version' => 1, 'entries' =>
+    ['10.7.0.1' => $row(9100), '10.7.0.2' => $row(9200), '10.7.0.3' => $row(100)]]);
+for ($i = 0; $i < 3; $i++) aegis_mfa_record_failure('10.7.0.2', 'root', 9300);
+$live = array_column(aegis_mfa_lockout_history(9400), 'remaining', 'ip');
+t('history: only a lock that holds now has time left', $live === ['10.7.0.2' => 800, '10.7.0.1' => 0, '10.7.0.3' => 0]);
+t('history: as many as the Locked IPs count', count(array_filter($live)) === 1);
+t('clear counts the rows of the flash drive', aegis_mfa_clear_lockout_history(9400) === 2
+    && array_column(aegis_mfa_lockout_history(9400), 'ip') === ['10.7.0.2'] && array_keys(aegis_mfa_history_disk()) === ['10.7.0.2']);
+t('clear with nothing but a live lock', aegis_mfa_clear_lockout_history(9400) === 0 && count(aegis_mfa_lockout_history(9400)) === 1);
+aegis_mfa_flush_lockout_history();
+t('clear counts an address once when both copies hold it', isset(aegis_mfa_history_ram()['10.7.0.2'], aegis_mfa_history_disk()['10.7.0.2'])
+    && aegis_mfa_clear_lockout_history(20000) === 1 && aegis_mfa_lockout_history(20000) === []);
+@unlink(aegis_mfa_history_path());
+t('clear on an empty history writes no file', aegis_mfa_clear_lockout_history(20000) === 0 && !is_file(aegis_mfa_history_path()));
+t('delete without a history file writes none', aegis_mfa_forget_lockout('10.7.0.2') === true && !is_file(aegis_mfa_history_path()));
+
+for ($i = 0; $i < 3; $i++) aegis_mfa_record_failure('10.7.0.9', 'root', 9500);
+$hold = fopen(AEGIS_MFA_STATE_DIR . '/lockouts.json.lock', 'c');
+flock($hold, LOCK_EX);
+$late = proc_open([PHP_BINARY, __FILE__, 'flush', $work], [1 => ['pipe', 'w']], $pipes);
+fgets($pipes[1]);
+usleep(300000);
+aegis_mfa_update_json(aegis_mfa_lockout_path(), function ($d) { unset($d['history']['10.7.0.9']); return $d; });
+flock($hold, LOCK_UN);
+fclose($hold);
+$out = stream_get_contents($pipes[1]);
+proc_close($late);
+t('a row deleted while the ten-minute save waits does not come back', trim($out) === 'done' && aegis_mfa_history_disk() === []);
+@unlink(aegis_mfa_lockout_path());
+@unlink(aegis_mfa_history_path());
+
 foreach ([
     ['https://Tower.Example.COM',     'https://tower.example.com'],
     ['https://tower.example.com/',    'https://tower.example.com'],
     ['  https://TOWER.example.com// ', 'https://tower.example.com'],
     ['https://tower.example.com:8443', 'https://tower.example.com:8443'],
+    ['https://tower.example.com:443', 'https://tower.example.com'],
+    ['https://TOWER.example.com:443/', 'https://tower.example.com'],
+    ['https://tower.example.com:4430', 'https://tower.example.com:4430'],
+    ['https://[fd00::443]', 'https://[fd00::443]'],
+    ['https://[fd00::1]:443', 'https://[fd00::1]'],
     ['', ''],
 ] as [$in, $want]) {
     t("origin normalised: '$in'", aegis_mfa_webauthn_normalize_origin($in) === $want);
@@ -819,6 +910,13 @@ foreach ([
     'https://tower.example.com/'        => false,
     'https://tower.example.com/path'    => false,
     'https://tower.example.com\\x'      => false,
+    'https://tower.example.com:443'     => true,
+    'https://tower.example.com:1'       => true,
+    'https://tower.example.com:65535'   => true,
+    'https://tower.example.com:65536'   => false,
+    'https://tower.example.com:99999'   => false,
+    'https://tower.example.com:0'       => false,
+    'https://tower.example.com:0443'    => false,
     'https://tower.example.com:'        => false,
     'https://tower.example.com:123456'  => false,
     'https://tower example.com'         => false,
@@ -933,10 +1031,4 @@ file_put_contents($secP, '{}');
 t('a trailing comma makes the settings file unreadable', aegis_mfa_unreadable() === ['config.json']);
 
 echo "\nhelpers.test.php: {$pass} passed, {$fail} failed\n";
-
-foreach (glob("$work/flash/*") as $g) @unlink($g);
-foreach (glob("$work/state/*") as $g) @unlink($g);
-foreach (glob("$work/conc/*") as $g) @unlink($g);
-foreach (glob("$work/sess_*") as $g) @unlink($g);
-@rmdir("$work/flash"); @rmdir("$work/state"); @rmdir("$work/conc"); @rmdir($work);
 exit($fail === 0 ? 0 : 1);

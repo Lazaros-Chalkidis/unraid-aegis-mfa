@@ -1,7 +1,7 @@
 <?php
 /* ============================================================================
    AEGIS MFA
-   Copyright (C) 2026 Lazaros Chalkidis
+   Copyright (C) 2026-27 Lazaros Chalkidis
    License: GPLv3
    ========================================================================= */
 
@@ -17,14 +17,6 @@ $amfaUser = aegis_mfa_current_user();
 if ($amfaUser !== '' && isset($_GET['user'], $_GET['token']) && (string)$_GET['user'] === $amfaUser) {
     if (aegis_mfa_consume_bypass_token($amfaUser, (string)$_GET['token'])) {
         $_SESSION['aegis_mfa_token_ok'] = ['user' => $amfaUser, 'until' => time() + 3600];
-
-        aegis_mfa_update_json(aegis_mfa_flash() . '/secrets.json',
-            function ($sec) use ($amfaUser) {
-                if (isset($sec['users'][$amfaUser])) {
-                    $sec['users'][$amfaUser]['grace_until'] = time() + 3600;
-                }
-                return $sec;
-            });
     }
 }
 if ($amfaUser === '') {
@@ -51,7 +43,7 @@ $amfaServer = aegis_mfa_server_name();
 $amfaAction = $_POST['aegis_action'] ?? '';
 if ($_SERVER['REQUEST_METHOD'] === 'POST' && !aegis_mfa_csrf_check($_POST['aegis_mfa_csrf'] ?? '')) {
     $amfaAction = '';
-    $amfaError  = 'Session expired, please start again.';
+    $amfaError  = aegis_mfa_t('Session expired, please start again.');
 }
 
 if ($amfaAction === 'cancel') {
@@ -97,7 +89,7 @@ if ($amfaAction === 'verify') {
         $amfaStep = 3;
     } else {
         $amfaStep = 2;
-        $amfaError = 'That code did not match. Check the app and try again.';
+        $amfaError = aegis_mfa_t('That code did not match. Check the app and try again.');
     }
 }
 
@@ -107,7 +99,7 @@ if ($amfaAction === 'passkey_created') {
         $amfaStep = 3;
     } else {
         $amfaStep = 1;
-        $amfaError = 'Passkey creation did not complete. Try again.';
+        $amfaError = aegis_mfa_t('Passkey creation did not complete. Try again.');
     }
 }
 
@@ -123,14 +115,14 @@ if ($amfaAction === 'confirm') {
     if ($reason === 'totp_not_verified' || $reason === 'passkey_not_verified') {
         $amfaConfirmState = aegis_mfa_enroll_state();
         $amfaStep = ($amfaConfirmState !== null && ($amfaConfirmState['method'] ?? '') === 'passkey') ? 1 : 2;
-        $amfaError = $reason === 'passkey_not_verified'
+        $amfaError = aegis_mfa_t($reason === 'passkey_not_verified'
             ? 'Create a passkey first.'
-            : 'Verify a code from the app first.';
+            : 'Verify a code from the app first.');
     } else {
         $amfaStep = 3;
-        $amfaError = $reason === 'bad_backup_confirm'
+        $amfaError = aegis_mfa_t($reason === 'bad_backup_confirm'
             ? 'That backup code does not match. Copy one exactly as shown above.'
-            : 'Could not save the enrolment. Please try again.';
+            : 'Could not save the enrolment. Please try again.');
     }
 }
 
@@ -161,7 +153,7 @@ $amfaWizCss = <<<'CSS'
 .amfa-steps { display: flex; align-items: center; gap: .6rem; margin-bottom: 2rem; }
 .amfa-step { display: flex; align-items: center; gap: .6rem; }
 .amfa-dot {
-    width: 2.2rem; height: 2.2rem; border-radius: 50%;
+    flex-shrink: 0; width: 2.2rem; height: 2.2rem; border-radius: 50%;
     display: flex; align-items: center; justify-content: center;
     font-size: 1.1rem; font-weight: 700;
     border: 1px solid var(--amfa-mut); color: var(--amfa-mut);
@@ -173,7 +165,9 @@ $amfaWizCss = <<<'CSS'
 }
 .amfa-step span.amfa-on { color: var(--amfa-tx); }
 .amfa-bar { width: 2rem; height: 1px; background: var(--amfa-mut); opacity: .4; }
+.amfa-cols { flex-wrap: wrap; }
 .amfa-qrbox { flex-shrink: 0; }
+.amfa-qrbox + .amfa-main { flex-basis: 15rem; }
 .amfa-qr { width: 17rem; height: 17rem; background: #fff; border: 1px solid var(--amfa-in-bd); padding: .8rem; }
 .amfa-qr svg { width: 100%; height: 100%; display: block; }
 .amfa-secret {
@@ -204,11 +198,16 @@ $amfaWizCss = <<<'CSS'
 }
 .amfa-check input { margin-top: .3rem; }
 .amfa-row .amfa-btn { padding: .9rem 1.6rem; }
+@media (max-width: 380px) {
+    .amfa-steps, .amfa-step { gap: .4rem; }
+    .amfa-step span { letter-spacing: 0; }
+    .amfa-row .amfa-btn { padding: .9rem 1rem; letter-spacing: .1rem; }
+}
 CSS;
 
 require_once '/usr/local/emhttp/plugins/aegis.mfa/include/AegisMfaShell.php';
 
-aegis_mfa_shell_open('Aegis MFA setup', $amfaWizCss);
+aegis_mfa_shell_open(aegis_mfa_t('Aegis MFA setup'), $amfaWizCss);
 ?>
 <?php if ($amfaStep === 0): ?>
         <?php if ($amfaError !== ''): ?>
@@ -216,18 +215,18 @@ aegis_mfa_shell_open('Aegis MFA setup', $amfaWizCss);
         <?php endif; ?>
         <div class="amfa-cols">
             <div class="amfa-main" style="max-width: none;">
-                <p class="amfa-lead">Choose how you'll sign in</p>
-                <p class="amfa-sub">You can add the other method later from Settings.</p>
-                <div class="amfa-row" style="justify-content: flex-start; gap: 1.2rem;">
+                <p class="amfa-lead"><?= aegis_mfa_e("Choose how you'll sign in") ?></p>
+                <p class="amfa-sub"><?= aegis_mfa_e('You can add the other method later from Settings.') ?></p>
+                <div class="amfa-row" style="flex-wrap: wrap; justify-content: flex-start; gap: 0 1.2rem;">
                     <form method="post">
                         <input type="hidden" name="aegis_mfa_csrf" value="<?= $amfaEsc($amfaCsrf) ?>">
                         <input type="hidden" name="csrf_token" value="<?= $amfaEsc($amfaUnraidCsrf) ?>">
-                        <button class="amfa-btn" type="submit" name="aegis_action" value="choose_totp">Authenticator app</button>
+                        <button class="amfa-btn" type="submit" name="aegis_action" value="choose_totp"><?= aegis_mfa_e('Authenticator app') ?></button>
                     </form>
                     <form method="post">
                         <input type="hidden" name="aegis_mfa_csrf" value="<?= $amfaEsc($amfaCsrf) ?>">
                         <input type="hidden" name="csrf_token" value="<?= $amfaEsc($amfaUnraidCsrf) ?>">
-                        <button class="amfa-btn" type="submit" name="aegis_action" value="choose_passkey">Passkey</button>
+                        <button class="amfa-btn" type="submit" name="aegis_action" value="choose_passkey"><?= aegis_mfa_e('Passkey') ?></button>
                     </form>
                 </div>
             </div>
@@ -235,20 +234,20 @@ aegis_mfa_shell_open('Aegis MFA setup', $amfaWizCss);
         <form method="post" class="amfa-row" style="margin-top: 1.6rem;">
             <input type="hidden" name="aegis_mfa_csrf" value="<?= $amfaEsc($amfaCsrf) ?>">
             <input type="hidden" name="csrf_token" value="<?= $amfaEsc($amfaUnraidCsrf) ?>">
-            <button class="amfa-btn amfa-ghost" type="submit" name="aegis_action" value="cancel">Cancel</button>
+            <button class="amfa-btn amfa-ghost" type="submit" name="aegis_action" value="cancel"><?= aegis_mfa_e('Cancel') ?></button>
         </form>
 <?php else: ?>
         <div class="amfa-steps">
 <?php if ($amfaMethod === 'passkey'): ?>
-            <div class="amfa-step"><div class="amfa-dot <?= $amfaStep >= 1 ? 'amfa-on' : '' ?>">1</div><span class="<?= $amfaStep === 1 ? 'amfa-on' : '' ?>">Create passkey</span></div>
+            <div class="amfa-step"><div class="amfa-dot <?= $amfaStep >= 1 ? 'amfa-on' : '' ?>">1</div><span class="<?= $amfaStep === 1 ? 'amfa-on' : '' ?>"><?= aegis_mfa_e('Create passkey') ?></span></div>
             <div class="amfa-bar"></div>
-            <div class="amfa-step"><div class="amfa-dot <?= $amfaStep >= 3 ? 'amfa-on' : '' ?>">2</div><span class="<?= $amfaStep === 3 ? 'amfa-on' : '' ?>">Backup codes</span></div>
+            <div class="amfa-step"><div class="amfa-dot <?= $amfaStep >= 3 ? 'amfa-on' : '' ?>">2</div><span class="<?= $amfaStep === 3 ? 'amfa-on' : '' ?>"><?= aegis_mfa_e('Backup codes') ?></span></div>
 <?php else: ?>
-            <div class="amfa-step"><div class="amfa-dot <?= $amfaStep >= 1 ? 'amfa-on' : '' ?>">1</div><span class="<?= $amfaStep === 1 ? 'amfa-on' : '' ?>">Scan</span></div>
+            <div class="amfa-step"><div class="amfa-dot <?= $amfaStep >= 1 ? 'amfa-on' : '' ?>">1</div><span class="<?= $amfaStep === 1 ? 'amfa-on' : '' ?>"><?= aegis_mfa_e('Scan') ?></span></div>
             <div class="amfa-bar"></div>
-            <div class="amfa-step"><div class="amfa-dot <?= $amfaStep >= 2 ? 'amfa-on' : '' ?>">2</div><span class="<?= $amfaStep === 2 ? 'amfa-on' : '' ?>">Verify</span></div>
+            <div class="amfa-step"><div class="amfa-dot <?= $amfaStep >= 2 ? 'amfa-on' : '' ?>">2</div><span class="<?= $amfaStep === 2 ? 'amfa-on' : '' ?>"><?= aegis_mfa_e('Verify') ?></span></div>
             <div class="amfa-bar"></div>
-            <div class="amfa-step"><div class="amfa-dot <?= $amfaStep >= 3 ? 'amfa-on' : '' ?>">3</div><span class="<?= $amfaStep === 3 ? 'amfa-on' : '' ?>">Backup codes</span></div>
+            <div class="amfa-step"><div class="amfa-dot <?= $amfaStep >= 3 ? 'amfa-on' : '' ?>">3</div><span class="<?= $amfaStep === 3 ? 'amfa-on' : '' ?>"><?= aegis_mfa_e('Backup codes') ?></span></div>
 <?php endif; ?>
         </div>
 
@@ -259,11 +258,10 @@ aegis_mfa_shell_open('Aegis MFA setup', $amfaWizCss);
 <?php if ($amfaStep === 1 && $amfaMethod === 'passkey'): ?>
         <div class="amfa-cols">
             <div class="amfa-main" style="max-width: none;">
-                <p class="amfa-lead">Create a passkey</p>
-                <p class="amfa-sub">Your browser will ask for your fingerprint, face, screen lock PIN, or a
-                    security key. Only the resulting public key is ever sent to this server.</p>
+                <p class="amfa-lead"><?= aegis_mfa_e('Create a passkey') ?></p>
+                <p class="amfa-sub"><?= aegis_mfa_e('Your browser will ask for your fingerprint, face, screen lock PIN, or a security key. Only the resulting public key is ever sent to this server.') ?></p>
                 <p class="amfa-error" id="amfaSetupPkErr" style="display:none;"></p>
-                <button type="button" class="amfa-btn" id="amfaSetupPkBtn">Create passkey</button>
+                <button type="button" class="amfa-btn" id="amfaSetupPkBtn"><?= aegis_mfa_e('Create passkey') ?></button>
             </div>
         </div>
         <form method="post" id="amfaPkAdvanceForm" style="display:none;">
@@ -274,8 +272,8 @@ aegis_mfa_shell_open('Aegis MFA setup', $amfaWizCss);
         <form method="post" class="amfa-row">
             <input type="hidden" name="aegis_mfa_csrf" value="<?= $amfaEsc($amfaCsrf) ?>">
             <input type="hidden" name="csrf_token" value="<?= $amfaEsc($amfaUnraidCsrf) ?>">
-            <button class="amfa-btn amfa-ghost" type="submit" name="aegis_action" value="back_to_method">Back</button>
-            <button class="amfa-btn amfa-ghost" type="submit" name="aegis_action" value="cancel">Cancel</button>
+            <button class="amfa-btn amfa-ghost" type="submit" name="aegis_action" value="back_to_method"><?= aegis_mfa_e('Back') ?></button>
+            <button class="amfa-btn amfa-ghost" type="submit" name="aegis_action" value="cancel"><?= aegis_mfa_e('Cancel') ?></button>
         </form>
 <script>
 <?= aegis_mfa_webauthn_js() ?>
@@ -285,7 +283,7 @@ aegis_mfa_shell_open('Aegis MFA setup', $amfaWizCss);
     var form = document.getElementById('amfaPkAdvanceForm');
     if (!btn) return;
     if (!amfaWebauthnSupported()) {
-        err.textContent = 'This browser does not support passkeys. Use "Back" and choose an authenticator app instead.';
+        err.textContent = <?= aegis_mfa_js(aegis_mfa_t('This browser does not support passkeys. Use "Back" and choose an authenticator app instead.')) ?>;
         err.style.display = 'block';
         btn.disabled = true;
         return;
@@ -293,13 +291,13 @@ aegis_mfa_shell_open('Aegis MFA setup', $amfaWizCss);
     btn.addEventListener('click', function () {
         err.style.display = 'none';
         btn.disabled = true;
-        btn.textContent = 'Waiting for your passkey...';
+        btn.textContent = <?= aegis_mfa_js(aegis_mfa_t('Waiting for your passkey...')) ?>;
         amfaWebauthnRegister(<?= aegis_mfa_js($amfaCsrf) ?>, <?= aegis_mfa_js($amfaUnraidCsrf) ?>, 'Passkey', function () {
             form.submit();
         }, function (reason) {
             btn.disabled = false;
-            btn.textContent = 'Create passkey';
-            err.textContent = 'Passkey creation did not complete (' + reason + '). Try again.';
+            btn.textContent = <?= aegis_mfa_js(aegis_mfa_t('Create passkey')) ?>;
+            err.textContent = <?= aegis_mfa_js(aegis_mfa_t('Passkey creation did not complete ({reason}). Try again.')) ?>.split('{reason}').join(reason);
             err.style.display = 'block';
         });
     });
@@ -313,13 +311,12 @@ aegis_mfa_shell_open('Aegis MFA setup', $amfaWizCss);
             <?php endif; ?>
             <div class="amfa-main" style="max-width: none;">
               <?php if ($amfaQrSvg !== ''): ?>
-                <p class="amfa-lead">Scan with your authenticator app</p>
-                <p class="amfa-sub">Use Google Authenticator, Authy, 1Password, or any TOTP-compatible app.</p>
-                <p class="amfa-label">Or enter this secret manually</p>
+                <p class="amfa-lead"><?= aegis_mfa_e('Scan with your authenticator app') ?></p>
+                <p class="amfa-sub"><?= aegis_mfa_e('Use Google Authenticator, Authy, 1Password, or any TOTP-compatible app.') ?></p>
+                <p class="amfa-label"><?= aegis_mfa_e('Or enter this secret manually') ?></p>
               <?php else: ?>
-                <p class="amfa-lead">Enter this secret in your authenticator app</p>
-                <p class="amfa-sub">The QR code could not be drawn for this account name, so type the
-                   secret instead. Google Authenticator, Authy, 1Password and any other TOTP app take it.</p>
+                <p class="amfa-lead"><?= aegis_mfa_e('Enter this secret in your authenticator app') ?></p>
+                <p class="amfa-sub"><?= aegis_mfa_e('The QR code could not be drawn for this account name, so type the secret instead. Google Authenticator, Authy, 1Password and any other TOTP app take it.') ?></p>
               <?php endif; ?>
                 <div class="amfa-secret"><?= $amfaEsc($amfaSecretGrouped) ?></div>
             </div>
@@ -327,23 +324,23 @@ aegis_mfa_shell_open('Aegis MFA setup', $amfaWizCss);
         <form method="post" class="amfa-row">
             <input type="hidden" name="aegis_mfa_csrf" value="<?= $amfaEsc($amfaCsrf) ?>">
             <input type="hidden" name="csrf_token" value="<?= $amfaEsc($amfaUnraidCsrf) ?>">
-            <button class="amfa-btn amfa-ghost" type="submit" name="aegis_action" value="cancel">Cancel</button>
-            <button class="amfa-btn" type="submit" name="aegis_action" value="to_verify">I added the account</button>
+            <button class="amfa-btn amfa-ghost" type="submit" name="aegis_action" value="cancel"><?= aegis_mfa_e('Cancel') ?></button>
+            <button class="amfa-btn" type="submit" name="aegis_action" value="to_verify"><?= aegis_mfa_e('I added the account') ?></button>
         </form>
 
 <?php elseif ($amfaStep === 2): ?>
         <div class="amfa-cols">
             <div class="amfa-main">
-                <p class="amfa-lead">Enter the code from the app</p>
-                <p class="amfa-sub">Confirms the account was added correctly before we continue.</p>
+                <p class="amfa-lead"><?= aegis_mfa_e('Enter the code from the app') ?></p>
+                <p class="amfa-sub"><?= aegis_mfa_e('Confirms the account was added correctly before we continue.') ?></p>
                 <form method="post" autocomplete="off">
                     <input type="hidden" name="aegis_mfa_csrf" value="<?= $amfaEsc($amfaCsrf) ?>">
                     <input type="hidden" name="csrf_token" value="<?= $amfaEsc($amfaUnraidCsrf) ?>">
                     <input class="amfa-code" type="text" name="code" inputmode="numeric"
                            autocomplete="one-time-code" maxlength="7" placeholder="000000" autofocus>
                     <div class="amfa-row">
-                        <button class="amfa-btn" style="order: 1;" type="submit" name="aegis_action" value="verify">Verify</button>
-                        <button class="amfa-btn amfa-ghost" type="submit" name="aegis_action" value="back">Back</button>
+                        <button class="amfa-btn" style="order: 1;" type="submit" name="aegis_action" value="verify"><?= aegis_mfa_e('Verify') ?></button>
+                        <button class="amfa-btn amfa-ghost" type="submit" name="aegis_action" value="back"><?= aegis_mfa_e('Back') ?></button>
                     </div>
                 </form>
             </div>
@@ -353,30 +350,28 @@ aegis_mfa_shell_open('Aegis MFA setup', $amfaWizCss);
 <?php else: ?>
         <div class="amfa-cols">
             <div class="amfa-main">
-                <p class="amfa-lead">Save your backup codes</p>
-                <p class="amfa-sub">Each code works once if you lose access to your authenticator.
-                    Store them somewhere safe, they will not be shown again.</p>
+                <p class="amfa-lead"><?= aegis_mfa_e('Save your backup codes') ?></p>
+                <p class="amfa-sub"><?= aegis_mfa_e('Each code works once if you lose access to your authenticator. Store them somewhere safe, they will not be shown again.') ?></p>
                 <div class="amfa-codes">
                     <?php foreach ($amfaCodes as $c): ?><div><?= $amfaEsc($c) ?></div><?php endforeach; ?>
                 </div>
                 <a class="amfa-dl" download="aegis-mfa-backup-codes-<?= $amfaEsc($amfaUser) ?>.txt"
-                   href="data:text/plain;charset=utf-8,<?= rawurlencode("Aegis MFA backup codes for {$amfaUser}\n\n" . implode("\n", $amfaCodes) . "\n") ?>">
-                   Download as text file</a>
+                   href="data:text/plain;charset=utf-8,<?= rawurlencode(aegis_mfa_t('Aegis MFA backup codes for {user}', ['user' => $amfaUser]) . "\n\n" . implode("\n", $amfaCodes) . "\n") ?>">
+                   <?= aegis_mfa_e('Download as text file') ?></a>
                 <form method="post" autocomplete="off">
                     <input type="hidden" name="aegis_mfa_csrf" value="<?= $amfaEsc($amfaCsrf) ?>">
                     <input type="hidden" name="csrf_token" value="<?= $amfaEsc($amfaUnraidCsrf) ?>">
                     <label class="amfa-check">
                         <input type="checkbox" required>
-                        <span>I have saved these codes somewhere safe</span>
+                        <span><?= aegis_mfa_e('I have saved these codes somewhere safe') ?></span>
                     </label>
-                    <p class="amfa-label">Type one of the codes above to confirm</p>
+                    <p class="amfa-label"><?= aegis_mfa_e('Type one of the codes above to confirm') ?></p>
                     <input class="amfa-code" style="letter-spacing: .1em; font-size: 1.5rem;" type="text"
                            name="backup_confirm" maxlength="16" placeholder="xxxxx-xxxxx" autocomplete="off">
-                    <p class="amfa-hint">The code you type here is used up, so cross it off your copy.
-                        That leaves <?= count($amfaCodes) - 1 ?>.</p>
+                    <p class="amfa-hint"><?= aegis_mfa_e('The code you type here is used up, so cross it off your copy. That leaves {count}.', ['count' => count($amfaCodes) - 1]) ?></p>
                     <div class="amfa-row">
-                        <button class="amfa-btn" style="order: 1;" type="submit" name="aegis_action" value="confirm">Finish setup</button>
-                        <button class="amfa-btn amfa-ghost" type="submit" name="aegis_action" value="restart" formnovalidate>Start over</button>
+                        <button class="amfa-btn" style="order: 1;" type="submit" name="aegis_action" value="confirm"><?= aegis_mfa_e('Finish setup') ?></button>
+                        <button class="amfa-btn amfa-ghost" type="submit" name="aegis_action" value="restart" formnovalidate><?= aegis_mfa_e('Start over') ?></button>
                     </div>
                 </form>
             </div>

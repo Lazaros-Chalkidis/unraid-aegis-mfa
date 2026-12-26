@@ -1,7 +1,7 @@
 #!/bin/bash
 # ============================================================================
 # AEGIS MFA
-# Copyright (C) 2026 Lazaros Chalkidis
+# Copyright (C) 2026-27 Lazaros Chalkidis
 # License: GPLv3
 # =========================================================================
 
@@ -30,6 +30,7 @@ else
     echo "### tests/qr_decode.py - skipped (needs python3 with numpy)"
     echo
 fi
+php -r '@unlink(sys_get_temp_dir() . "/aegis_qr_dump.json");'
 
 echo "### tests/recover.test.sh"
 bash tests/recover.test.sh

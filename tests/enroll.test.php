@@ -1,13 +1,13 @@
 <?php
 /* ============================================================================
    AEGIS MFA
-   Copyright (C) 2026 Lazaros Chalkidis
+   Copyright (C) 2026-27 Lazaros Chalkidis
    License: GPLv3
    ========================================================================= */
 
 require_once __DIR__ . '/strict.php';
 
-$work = sys_get_temp_dir() . '/aegis-mfa-enroll-' . getmypid();
+$work = work_dir('enroll');
 @mkdir($work . '/flash', 0700, true);
 define('AEGIS_MFA_FLASH_DIR', $work . '/flash');
 define('AEGIS_MFA_STATE_DIR', $work . '/state');
@@ -175,6 +175,23 @@ t('bypass correct token', aegis_mfa_consume_bypass_token('newuser', $token) === 
 
 t('bypass single use',    aegis_mfa_consume_bypass_token('newuser', $token) === false);
 t('a used link is no longer waiting', aegis_mfa_bypass_hash('newuser') === '');
+$deadline = function (): ?int { return aegis_mfa_read_json(AEGIS_MFA_FLASH_DIR . '/secrets.json')['users']['newuser']['grace_until'] ?? null; };
+t('a link starts no deadline of its own', $deadline() === null);
+$t0 = time();
+foreach ([
+    'keeps the days that are left'                => [172800, 172800],
+    'gives an hour when less is left'             => [600, 3600],
+    'gives an hour when the deadline has passed'  => [-60, 3600],
+] as $what => [$was, $want]) {
+    $link = aegis_mfa_create_bypass_token('newuser', 3600);
+    aegis_mfa_update_json(AEGIS_MFA_FLASH_DIR . '/secrets.json', function ($s) use ($t0, $was) { $s['users']['newuser']['grace_until'] = $t0 + $was; return $s; });
+    aegis_mfa_consume_bypass_token('newuser', 'wrong', $t0);
+    t("a wrong link leaves the deadline, then the right one $what", $deadline() === $t0 + $was
+        && aegis_mfa_consume_bypass_token('newuser', $link, $t0) && $deadline() === $t0 + $want);
+}
+$link = aegis_mfa_create_bypass_token('newuser', 3600);
+aegis_mfa_update_json(AEGIS_MFA_FLASH_DIR . '/secrets.json', function ($s) { $s['users']['newuser']['grace_until'] = 0; return $s; });
+t('a deadline that has not started is left for the sync', aegis_mfa_consume_bypass_token('newuser', $link) && $deadline() === 0);
 
 $token2 = aegis_mfa_create_bypass_token('newuser', 3600);
 t('expired bypass refused', aegis_mfa_consume_bypass_token('newuser', $token2, time() + 7200) === false);
@@ -322,6 +339,7 @@ if (is_executable('/bin/bash')) {
     [$rc, $out] = cli('status');
     t('cli status says the flag keeps it off', ($out[0] ?? '') === 'enabled: no, DISABLE.flag is on the flash drive (aegis-mfa enable removes it)');
     t('cli status prints the login patches as one line', $plain($out) && in_array('login patches: 0 of 2 in place', $out, true));
+    t('cli status does not say enforcing while MFA is off', array_slice($out, 1, 2) === ['enforcing: no', 'status: Off']);
     t('cli status names a stored entry that covers every address',
         in_array('  ::/0 covers every address, so nobody is asked for a code', $out, true) && !$has('/10\.0\.0\.0\/8 covers/', $out));
     $secFile = AEGIS_MFA_FLASH_DIR . '/secrets.json';
@@ -340,6 +358,9 @@ if (is_executable('/bin/bash')) {
     [$rc, $out] = cli('enable');
     t('cli enable on a server that is already enabled says logins are not protected', $rc === 1 && $out === ['login patches: 0 of 2 in place (missing:auth)',
         'MFA is enabled but the login patches are not active, logins are not protected right now.'] && $flash() === $was);
+    [$rc, $out] = cli('status');
+    t('cli status does not say enforcing without the login patches',
+        array_slice($out, 0, 4) === ['enabled: yes', 'enforcing: no', 'status: Not protecting', 'login patches: 0 of 2 in place']);
 
     @mkdir($work . '/emhttp/webGui/include', 0700, true);
     copy(__DIR__ . '/fixtures/auth-request.vanilla.php', $work . '/emhttp/auth-request.php');
@@ -357,6 +378,46 @@ if (is_executable('/bin/bash')) {
     t('cli enable says until when the dry run lasts',
         strpos((string)end($out), 'MFA enabled. Dry run until ' . date('Y-m-d H:i', $now['enforce_after']) . ',') === 0);
     $dryUntil = $now['enforce_after'];
+    [$rc, $out] = cli('status');
+    t('cli status in the dry run', array_slice($out, 0, 3) === ['enabled: yes',
+        'enforcing: no (dry-run until ' . date('Y-m-d H:i', $dryUntil) . ')', 'status: Dry-run']);
+    $after = function (): int { return (int)aegis_mfa_config(true)['enforce_after']; };
+    [$rc, $out] = cli('enforce', 'now');
+    t('cli enforce now', $rc === 0 && $out === ['Enforcing now. Enrolled users will see the 2FA challenge on their next login.']
+        && $after() <= time() && $after() > time() - 60);
+    [$rc, $out] = cli('status');
+    t('cli status when it enforces', array_slice($out, 0, 3) === ['enabled: yes', 'enforcing: yes', 'status: Protecting']);
+    [$rc, $out] = cli('enforce', '48h');
+    t('cli enforce with hours starts a dry run', $rc === 0 && abs($after() - time() - 48 * 3600) <= 5 && $out === ['Dry run for 48h. MFA is enabled but enrolled users keep signing in',
+        'with the password alone until ' . date('Y-m-d H:i', $after()) . '.']);
+    mkdir($cfgFile . '.tmp');
+    foreach (['now', '24h'] as $arg) {
+        $was = $flash();
+        [$rc, $out] = cli('enforce', $arg);
+        t("cli enforce $arg does not claim a change it could not save", $rc === 1 && count($out) === 1
+            && strpos($out[0], 'Not saved: config.json') === 0 && $flash() === $was);
+    }
+    rmdir($cfgFile . '.tmp');
+    $loginFile = $work . '/emhttp/webGui/include/.login.php';
+    $patched = (string)file_get_contents($loginFile);
+    copy(__DIR__ . '/fixtures/login.vanilla.php', $loginFile);
+    [$rc, $out] = cli('enforce', 'now');
+    t('cli enforce now does not promise a code prompt without the login patches', $rc === 0 && $after() <= time()
+        && $out === ['The dry run is over, but logins are not protected right now. aegis-mfa status says more.']);
+    file_put_contents($loginFile, $patched);
+    foreach (['switched off' => false, 'held off by the flag' => true] as $why => $flagged) {
+        aegis_mfa_set_config(['enabled' => $flagged, 'enforce_after' => 0]);
+        if ($flagged) touch($flagFile);
+        foreach (['now', '24h'] as $arg) {
+            $was = $flash();
+            [$rc, $out] = cli('enforce', $arg);
+            t("cli enforce $arg while MFA is $why changes nothing and says so", $rc === 1 && $flash() === $was
+                && $out === ['MFA is off, nothing was changed. Turn it on first with aegis-mfa enable.']);
+        }
+        @unlink($flagFile);
+    }
+    clearstatcache();
+    aegis_mfa_set_config(['enabled' => true, 'enforce_after' => $dryUntil]);
     [$rc, $out] = cli('enable');
     t('cli enable again keeps the date of the dry run', $rc === 0 && aegis_mfa_config(true)['enforce_after'] === $dryUntil && ($out[0] ?? '') === 'login patches: 2 of 2 in place');
     [$rc, $out] = cli('reconcile');
@@ -365,6 +426,26 @@ if (is_executable('/bin/bash')) {
     [$rc, $out] = cli('disable');
     t('cli disable prints plain lines', $rc === 0 && $plain($out) && count($out) === 3 && $out[0] === 'login patches: 0 of 2 in place'
         && $out[2] === 'MFA disabled. Password-only login is active.' && aegis_mfa_config(true)['enabled'] === false);
+
+    aegis_mfa_set_enabled(true);
+    cli('reconcile');
+    mkdir($cfgFile . '.tmp');
+    [$rc, $out] = cli('disable');
+    rmdir($cfgFile . '.tmp');
+    t('cli disable does not claim a switch it could not save', $rc === 1 && aegis_mfa_config(true)['enabled'] === true
+        && !in_array('MFA disabled. Password-only login is active.', $out, true) && $has('/^Not saved: config\.json/', $out)
+        && end($out) === '  bash /boot/config/plugins/aegis.mfa/recover.sh');
+    $admin = $inc . '/AegisMfaAdmin.php';
+    $adminWas = (string)file_get_contents($admin);
+    file_put_contents($admin, '<?php function broken( {');
+    [$rc, $out] = cli('disable');
+    [$rcSt, $outSt] = cli('status');
+    file_put_contents($admin, $adminWas);
+    t('cli disable does not claim anything when php stops', $rc === 1 && !in_array('MFA disabled. Password-only login is active.', $out, true)
+        && end($out) === '  bash /boot/config/plugins/aegis.mfa/recover.sh');
+    t('cli status says that it could not be read', $rcSt === 1 && strpos((string)end($outSt), 'The status could not be read') === 0);
+    [$rc, $out] = cli('disable');
+    t('cli disable works again after both', $rc === 0 && end($out) === 'MFA disabled. Password-only login is active.');
     file_put_contents($cfgFile, $keep);
     aegis_mfa_config(true);
     @unlink(AEGIS_MFA_FLASH_DIR . '/secrets.json');
@@ -474,6 +555,25 @@ aegis_mfa_write_json(AEGIS_MFA_FLASH_DIR . '/secrets.json', ['version' => 1, 'us
 aegis_mfa_reset_user('root', true, 2000);
 $sec = aegis_mfa_read_json(AEGIS_MFA_FLASH_DIR . '/secrets.json');
 t('reset does not invent seen_at for an unseen account', !isset($sec['users']['root']['seen_at']));
+
+$listed = function (string $db): array {
+    return $db === 'passwd' ? ['root:x:0:0::/root:/bin/bash'] : ['root:$6$a$h:19000:0:99999:7:::'];
+};
+$until = function (): int { return (int)aegis_mfa_read_json(AEGIS_MFA_FLASH_DIR . '/secrets.json')['users']['root']['grace_until']; };
+foreach (['switched off' => [false, false], 'held off by DISABLE.flag' => [true, true]] as $why => [$on, $flag]) {
+    aegis_mfa_set_enabled($on);
+    if ($flag) touch(AEGIS_MFA_FLASH_DIR . '/DISABLE.flag');
+    aegis_mfa_reset_user('root', true, 3000);
+    aegis_mfa_sync_users($listed, 3500);
+    t("reset while MFA is $why does not start the days", $until() === 0 && aegis_mfa_user_status('root', 9000000) === 'pending');
+    @unlink(AEGIS_MFA_FLASH_DIR . '/DISABLE.flag');
+    clearstatcache();
+    aegis_mfa_set_enabled(true);
+    aegis_mfa_sync_users($listed, 4000);
+    t("and they start once it is on, after it was $why", $until() === 4000 + 7 * 86400);
+}
+aegis_mfa_reset_user('root', true, 6000);
+t('reset while MFA is on starts them at once', $until() === 6000 + 7 * 86400);
 
 t('unseen by default',   aegis_mfa_seen_webgui('root') === false);
 t('mark seen writes',    aegis_mfa_mark_seen('root', 4242) === true);
@@ -631,6 +731,20 @@ aegis_mfa_start_dry_run(24, 2000);
 $sum = aegis_mfa_admin_summary($fixture, 2000);
 t('summary dry-run true', $sum['dry_run'] === true);
 t('summary enforcing false in dry-run', $sum['enforcing'] === false);
+
+$words = function (int $now) { return array_map(function ($p) use ($now) { return aegis_mfa_status($p, $now); }, ['full', 'partial', 'none']); };
+t('status: the dry run needs the login patches too', $words(2000) === ['Dry-run', 'Not protecting', 'Not protecting']);
+t('status: after the dry run', $words(2000 + 86400) === ['Protecting', 'Not protecting', 'Not protecting']);
+$keepSecrets = (string)file_get_contents($SECRETS);
+file_put_contents($SECRETS, substr($keepSecrets, 0, 60));
+t('status: an unreadable enrolment file', $words(2000) === array_fill(0, 3, 'Not protecting') && aegis_mfa_status('full', 2000 + 86400) === 'Not protecting');
+file_put_contents($SECRETS, $keepSecrets);
+aegis_mfa_set_config_key('trust_lan', ['10.0.0.0/24', '0.0.0.0/0']);
+t('status: a stored entry for every address', aegis_mfa_status('full', 2000 + 86400) === 'Not protecting');
+aegis_mfa_set_config_key('trust_lan', ['10.0.0.0/24']);
+aegis_mfa_set_enabled(false);
+t('status: off, whatever the login files hold', $words(2000 + 86400) === ['Off', 'Off', 'Off']);
+aegis_mfa_set_enabled(true);
 
 aegis_mfa_write_json(AEGIS_MFA_FLASH_DIR . '/secrets.json', ['version' => 1, 'users' => []]);
 $pkEnr = aegis_mfa_begin_enrollment('pkuser', 'Aegis MFA', 'raptor1', 'passkey');
@@ -798,11 +912,17 @@ unset($_SERVER['HTTPS']);
 t('proxy: plain http seen without the flag', aegis_mfa_webauthn_current_origin() === 'http://tower.example.com');
 t('proxy: not available without the flag',   aegis_mfa_webauthn_available() === false);
 
-t('proxy: set assume_https', aegis_mfa_set_webauthn_assume_https(true) === true);
+t('proxy: set assume_https', aegis_mfa_set_webauthn_address('https://tower.example.com', true) === true);
 t('proxy: origin now https with the flag', aegis_mfa_webauthn_current_origin() === 'https://tower.example.com');
 t('proxy: available with the flag',        aegis_mfa_webauthn_available() === true);
 
-t('proxy: unset assume_https', aegis_mfa_set_webauthn_assume_https(false) === true);
+foreach (['tower.example.com:443' => true, 'Tower.Example.com:443' => true, 'tower.example.com:8443' => false] as $host => $want) {
+    $_SERVER['HTTP_HOST'] = $host;
+    t("proxy: a host header of $host " . ($want ? 'is' : 'is not') . ' the passkey address', aegis_mfa_webauthn_available() === $want);
+}
+$_SERVER['HTTP_HOST'] = 'tower.example.com';
+
+t('proxy: unset assume_https', aegis_mfa_set_webauthn_address('https://tower.example.com', false) === true);
 t('proxy: back to http once cleared', aegis_mfa_webauthn_current_origin() === 'http://tower.example.com');
 
 $_SERVER['HTTPS'] = 'on';
@@ -827,17 +947,26 @@ $cfgFile = AEGIS_MFA_FLASH_DIR . '/config.json';
 $cfgWas  = file_get_contents($cfgFile);
 touch($cfgFile, 1000);
 clearstatcache();
-foreach (['https://user:pw@tower.example.com', 'http://tower.example.com', 'https://tower.example.com/x'] as $bad) {
-    t('address refused: ' . $bad, aegis_mfa_set_webauthn_rp_origin($bad) === ['ok' => false, 'reason' => 'invalid']);
+aegis_mfa_save_failed('');
+foreach (['https://user:pw@tower.example.com', 'http://tower.example.com', 'https://tower.example.com/x', 'https://tower.example.com:99999'] as $bad) {
+    t('address refused: ' . $bad, aegis_mfa_set_webauthn_address($bad, true) === false && aegis_mfa_save_failed() === '');
 }
 clearstatcache();
 t('a refused address leaves config.json alone', file_get_contents($cfgFile) === $cfgWas && filemtime($cfgFile) === 1000);
-t('a good address is saved', aegis_mfa_set_webauthn_rp_origin(' HTTPS://Nas.Example.com:8443 ') === ['ok' => true]
-    && aegis_mfa_webauthn_rp_origin() === 'https://nas.example.com:8443');
+$pair = function () {
+    $c = aegis_mfa_config(true);
+    return [$c['webauthn_rp_origin'], $c['webauthn_assume_https']];
+};
+t('a good address is saved, with the proxy box', aegis_mfa_set_webauthn_address(' HTTPS://Nas.Example.com:8443 ', true) === true
+    && $pair() === ['https://nas.example.com:8443', true]);
+mkdir($cfgFile . '.tmp');
+t('an address that cannot be saved keeps the old one and the old box', aegis_mfa_set_webauthn_address('https://other.example.com', false) === false
+    && $pair() === ['https://nas.example.com:8443', true] && aegis_mfa_save_failed() === 'config.json');
+rmdir($cfgFile . '.tmp');
+t('the default port is dropped', aegis_mfa_set_webauthn_address('https://nas.example.com:443', false) === true
+    && $pair() === ['https://nas.example.com', false]);
+t('an empty address clears it', aegis_mfa_set_webauthn_address('  ', false) === true && $pair() === ['', false]
+    && aegis_mfa_webauthn_configured() === false);
 
 echo "\nenroll.test.php: {$pass} passed, {$fail} failed\n";
-foreach (glob("$work/flash/*") as $g) @unlink($g);
-foreach (glob("$work/state/*") as $g) @unlink($g);
-foreach (glob("$work/sessions/*") as $g) @unlink($g);
-@rmdir("$work/flash"); @rmdir("$work/state"); @rmdir("$work/sessions"); @rmdir($work);
 exit($fail === 0 ? 0 : 1);

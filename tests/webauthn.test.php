@@ -1,13 +1,13 @@
 <?php
 /* ============================================================================
    AEGIS MFA
-   Copyright (C) 2026 Lazaros Chalkidis
+   Copyright (C) 2026-27 Lazaros Chalkidis
    License: GPLv3
    ========================================================================= */
 
 require_once __DIR__ . '/strict.php';
 
-$work = sys_get_temp_dir() . '/aegis-mfa-webauthn-' . getmypid();
+$work = work_dir('webauthn');
 @mkdir($work . '/flash', 0700, true);
 define('AEGIS_MFA_FLASH_DIR', $work . '/flash');
 define('AEGIS_MFA_STATE_DIR', $work . '/state');
@@ -254,7 +254,4 @@ $expired = aegis_webauthn_take_challenge('root', 'login', 300, time() + 301);
 t('challenge expires past ttl', $expired === null);
 
 echo "\nwebauthn.test.php: {$pass} passed, {$fail} failed\n";
-foreach (glob("$work/flash/*") as $g) @unlink($g);
-foreach (glob("$work/sess_*") as $g) @unlink($g);
-@rmdir("$work/flash"); @rmdir($work);
 exit($fail === 0 ? 0 : 1);

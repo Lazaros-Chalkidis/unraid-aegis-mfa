@@ -6,7 +6,7 @@ Href="/Settings/AegisMfa"
 <?php
 /* ============================================================================
    AEGIS MFA
-   Copyright (C) 2026 Lazaros Chalkidis
+   Copyright (C) 2026-27 Lazaros Chalkidis
    License: GPLv3
    ========================================================================= */
 
@@ -21,6 +21,8 @@ Href="/Settings/AegisMfa"
   mask-repeat:no-repeat;mask-position:center;mask-size:contain;
 }
 
-.nav-item .icon-aegismfa{width:14px;height:14px;}
+.nav-item.AegisMfaIcon b.icon-aegismfa{display:inline-block;width:14px;height:14px;-webkit-mask-origin:content-box;mask-origin:content-box;}
+.Theme--sidebar .nav-item.AegisMfaIcon .system{width:18px;height:18px;padding:0;}
+.nav-item.AegisMfaIcon svg.system{stroke:currentColor;fill:currentColor;}
 </style>
 <script src="/plugins/aegis.mfa/js/aegis-mfa-header.js"></script>
