@@ -1,6 +1,18 @@
 
 # Aegis MFA
 
+## Version 2026.12.28
+
+### Added
+- Simplified and Traditional Chinese, Portuguese for Portugal and for Brazil, Russian and Swedish. Like the other five they follow the language chosen in Unraid
+
+### Fixed
+- A passkey without a name of its own said Passkey in Spanish and French, where the rest of the page has another word for it. It now uses that word
+- On a narrow phone with the Azure or Gray theme the cards at the top of the settings page ran past the right edge, most of all in Greek. They now fit down to a width of 320 px
+- On the same phones the steps under "If you get locked out" were cut at the right edge in every language, and with them the end of the `recover.sh` command. So were the links at the bottom in German, Greek and Italian. All of it now fits
+- On a phone the "Locked Out?" text of the code prompt split the name `recover.sh` in two. The command now goes to a new line only after a slash
+- The short commands in the recovery steps, such as `aegis-mfa disable`, could break at the hyphen at the end of a line. Each of them now stays on one line
+
 ## Version 2026.12.26
 
 ### Added

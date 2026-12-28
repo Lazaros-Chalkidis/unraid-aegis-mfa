@@ -129,6 +129,8 @@ foreach ($secs as [, $closed, $id, $expanded, $body]) {
 t('both dialogs take the theme of the webGUI', preg_match_all('/<div id="amfa(Confirm|Credits)Modal" class="[^"]*\$amfaRootCls/', $page) === 2);
 $html = preg_replace('/<\?(php|=).*?\?>/s', '', $page);
 t('the settings page closes the divs it opens and no more', substr_count($html, '<div') === substr_count($html, '</div>'));
+t('the line between two links at the bottom is a space, gone where the row breaks',
+    preg_match_all('~</a><span class="amfa-footer-sep" aria-hidden="true"> </span>\s~', $page) === 3 && substr_count($page, 'amfa-footer-sep') === 3);
 
 $css   = file_get_contents($srcRoot . '/aegis-mfa.css');
 $shell = file_get_contents($srcRoot . '/include/AegisMfaShell.php');

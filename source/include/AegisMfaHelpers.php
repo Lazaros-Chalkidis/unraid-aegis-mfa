@@ -105,6 +105,10 @@ function aegis_mfa_messages(bool $reload = false): array {
     });
 }
 
+function aegis_mfa_lang(): string {
+    return aegis_mfa_messages() ? str_replace('_', '-', aegis_mfa_locale()) : 'en';
+}
+
 function aegis_mfa_fill(string $text, array $params): string {
     $map = [];
     foreach ($params as $k => $v) $map['{' . $k . '}'] = (string)$v;

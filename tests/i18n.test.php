@@ -80,8 +80,9 @@ t('the texts of the code are found', count($used) > 250);
 t('only the status word and the two helpers pass a text on in a variable', $open === 3);
 
 $files = glob("$src/languages/*.js");
-t('Greek, German, Italian, Spanish and French are there',
-    array_diff(['de_DE', 'el_GR', 'es_ES', 'fr_FR', 'it_IT'], array_map(fn($f) => basename($f, '.js'), $files)) === []);
+t('the eleven languages are there',
+    array_diff(['de_DE', 'el_GR', 'es_ES', 'fr_FR', 'it_IT', 'pt_BR', 'pt_PT', 'ru_RU', 'sv_SE', 'zh_CN', 'zh_TW'],
+        array_map(fn($f) => basename($f, '.js'), $files)) === []);
 
 foreach ($files as $f) {
     $lang = basename($f, '.js');
@@ -110,16 +111,17 @@ foreach ($files as $f) {
 }
 
 t('without a setting the locale is empty', aegis_mfa_locale() === '');
-t('without a locale the texts are English', aegis_mfa_messages(true) === [] && aegis_mfa_t('Verify') === 'Verify');
+t('without a locale the texts are English', aegis_mfa_messages(true) === [] && aegis_mfa_t('Verify') === 'Verify' && aegis_mfa_lang() === 'en');
 amfa_language('el_GR');
 t('the locale comes from the display settings of Unraid', aegis_mfa_locale() === 'el_GR');
-t('a language without a file is English', aegis_mfa_messages() === [] && aegis_mfa_t('Verify') === 'Verify');
+t('a language without a file is English', aegis_mfa_messages() === [] && aegis_mfa_t('Verify') === 'Verify' && aegis_mfa_lang() === 'en');
 
 amfa_language('el_GR', 'window.amfaI18nMessages = ' . json_encode([
     'Verify' => 'Έλεγχος', 'Cancel' => '', 'Save' => 5, 'Off' => ['x'],
     'Hello {name}' => '<b>{name}</b> & "{name}"', '{a} and {b}' => '{b} και {a}',
 ]) . ";\n");
 t('a text of the file is used', aegis_mfa_t('Verify') === 'Έλεγχος');
+t('the page says which language and country', aegis_mfa_lang() === 'el-GR');
 t('an empty text or one of another type is English',
     aegis_mfa_t('Cancel') === 'Cancel' && aegis_mfa_t('Save') === 'Save' && aegis_mfa_t('Off') === 'Off');
 t('a text that the file does not have is English', aegis_mfa_t('{n} left', ['n' => 3]) === '3 left');
@@ -129,6 +131,12 @@ t('the text and the value are escaped',
     aegis_mfa_e('Hello {name}', ['name' => "<i>'"]) === '&lt;b&gt;&lt;i&gt;&#039;&lt;/b&gt; &amp; &quot;&lt;i&gt;&#039;&quot;');
 t('only the markup of the code stays markup',
     aegis_mfa_h('Hello {name}', ['name' => '<code>x</code>']) === '&lt;b&gt;<code>x</code>&lt;/b&gt; &amp; &quot;<code>x</code>&quot;');
+
+require __DIR__ . '/../source/include/AegisMfaShell.php';
+$ways = aegis_mfa_shell_ways_back('<br>');
+t('the recovery command is whole and goes to a new line only after a slash',
+    strpos(strip_tags($ways), 'bash /boot/config/plugins/aegis.mfa/recover.sh') !== false
+    && strpos($ways, '/<wbr>recover.sh') !== false && preg_match('~[^/]<wbr>~', $ways) === 0);
 
 foreach (['' => 'an empty', '{"Verify": "x"' => 'a cut', 'Verify: x' => 'a foreign', '{"Verify": "' . "\xe1" . '"}' => 'a file that is not UTF-8,', '[1, 2]' => 'a list in the'] as $raw => $what) {
     amfa_language('it_IT', $raw);

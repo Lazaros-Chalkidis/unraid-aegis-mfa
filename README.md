@@ -38,7 +38,7 @@ The whole design is built around one rule: a fault must never lock you out. Ever
 - Self-healing: A boot hook and a ten-minute cron re-apply the login patches if an Unraid update removes them
 - Watchdog alert: An Unraid notification fires if MFA is on but the login patches are missing or a file the login needs is damaged, and once more when protection returns
 - Ways back in: Backup codes, `aegis-mfa disable` over SSH or the local console, the pure-bash `recover.sh` for when even that will not run, and a `DISABLE.flag` file on a USB boot drive
-- Languages: The settings page, the code prompt, the setup wizard and the notifications follow the language chosen in Unraid: German, Greek, Spanish, French or Italian, and English for every other one. The command line and the syslog stay in English
+- Languages: The settings page, the code prompt, the setup wizard and the notifications follow the language chosen in Unraid: Simplified and Traditional Chinese, French, German, Greek, Italian, Portuguese (Portugal and Brazil), Russian, Spanish or Swedish, and English for every other one. The command line and the syslog stay in English
 
 **Login and setup**
 

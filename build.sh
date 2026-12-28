@@ -59,6 +59,12 @@ fi
 
 CHANGELOG_MD_FILE="CHANGELOG.md"
 if [[ -f "$CHANGELOG_MD_FILE" ]]; then
+    CHANGELOG_TITLE="$(awk '/^# /{sub(/^# +/, ""); sub(/[ \t\r]+$/, ""); print; exit}' "$CHANGELOG_MD_FILE")"
+    if [[ "$CHANGELOG_TITLE" != "Aegis MFA" ]]; then
+        echo "The title of CHANGELOG.md is ${CHANGELOG_TITLE:-missing}, this plugin is Aegis MFA."
+        echo "Put the CHANGELOG.md of Aegis MFA back. Refusing to build."
+        exit 1
+    fi
     if grep -qF ']]>' "$CHANGELOG_MD_FILE"; then
         echo "CHANGELOG.md contains ']]>' which would break out of the CDATA block."
         echo "Remove it. Refusing to build."

@@ -33,7 +33,7 @@ function aegis_mfa_shell_ways_back(string $gap): string {
             'disable' => $code('aegis-mfa disable'),
             'command' => $code('aegis-mfa'),
         ])
-        . '<br>' . $code('bash /boot/config/plugins/aegis.mfa/recover.sh') . $gap
+        . '<br>' . $code(str_replace('/', '/<wbr>', 'bash /boot/config/plugins/aegis.mfa/recover.sh')) . $gap
         . aegis_mfa_h('Option 2: With physical access, shut the server down, take the USB boot drive out and put it in any computer. In {folder} on the stick create an empty file named {flag}, put it back and boot. This does not work with an internal boot device, so there use Option 1.', [
             'folder' => $code('config/plugins/aegis.mfa/'),
             'flag'   => $code('DISABLE.flag'),
@@ -54,7 +54,7 @@ function aegis_mfa_shell_open(string $title, string $extraCss = ''): void {
     }
 ?>
 <!DOCTYPE html>
-<html lang="<?= aegis_mfa_messages() ? strtok(aegis_mfa_locale(), '_') : 'en' ?>">
+<html lang="<?= aegis_mfa_lang() ?>">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -177,6 +177,7 @@ h1 { font-size: 2.6rem; font-weight: 700; }
 }
 .amfa-lockout:hover .amfa-lockout-tip, .amfa-lockout:focus .amfa-lockout-tip { display: block; }
 .amfa-lockout-tip code { font-family: "Courier New", monospace; font-size: 1.1rem; color: var(--amfa-orange); }
+.amfa-lockout-tip code:not(:has(wbr)) { white-space: nowrap; }
 @media (max-width: 560px) {
     .amfa-shieldbox { display: none; }
     .amfa-main { max-width: none; }

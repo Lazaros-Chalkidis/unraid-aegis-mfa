@@ -242,7 +242,13 @@ function aegis_mfa_commit_totp_add(string $code): array {
 
 function aegis_mfa_passkey_label(string $label): string {
     $label = trim((string)preg_replace('/[^\p{L}\p{M}\p{N}\p{P}\p{S}]+/u', ' ', $label));
+    if ($label === aegis_mfa_t('Passkey')) return 'Passkey';
     return $label !== '' && preg_match('/^.{1,60}/u', $label, $m) ? rtrim($m[0]) : 'Passkey';
+}
+
+function aegis_mfa_passkey_name($pk): string {
+    $label = $pk['label'] ?? null;
+    return is_string($label) && $label !== 'Passkey' ? $label : aegis_mfa_t('Passkey');
 }
 
 function aegis_mfa_add_passkey(string $user, array $credentialResponse, string $expectedOrigin, string $label = ''): array {

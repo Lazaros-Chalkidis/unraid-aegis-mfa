@@ -308,7 +308,7 @@ $amfaCssVer = $amfaVer . ($amfaCssMt ? '-' . $amfaCssMt : '');
 ?>
 <link type="text/css" rel="stylesheet" href="/plugins/aegis.mfa/aegis-mfa.css?v=<?= $amfaEsc($amfaCssVer) ?>">
 
-<div class="amfa-head<?= $amfaRootCls ?>">
+<div class="amfa-head<?= $amfaRootCls ?>" lang="<?= aegis_mfa_lang() ?>">
   <div class="amfa-head-title">
     <svg class="amfa-shield" viewBox="-20 -20 425 461" width="34" height="34" aria-hidden="true"><g transform="translate(0,421) scale(0.1,-0.1)"><path fill="none" stroke="currentColor" stroke-width="360" stroke-linejoin="round" d="M963 3996 l-963 -211 0 -845 c0 -936 1 -953 61 -1145 120 -381 447 -804 904 -1170 339 -272 892 -617 990 -618 12 0 279 169 550 348 660 437 1119 955 1273 1437 68 213 72 272 72 1195 l0 798 -882 193 c-486 106 -919 201 -963 211 l-80 17 -962 -210z"/><path fill="currentColor" d="M2033 2755 c364 -95 475 -525 204 -788 l-70 -69 27 -381 c15 -210 29 -408 33 -439 l6 -58 -308 0 -308 0 6 58 c4 31 18 229 33 439 l27 381 -70 69 c-343 333 -37 907 420 788z"/></g></svg>
     <div>
@@ -351,7 +351,7 @@ $amfaCssVer = $amfaVer . ($amfaCssMt ? '-' . $amfaCssMt : '');
   </form>
 </div>
 
-<form name="aegis_mfa_settings" method="post" class="aegis-mfa-settings<?= $amfaRootCls ?>" autocomplete="off" novalidate>
+<form name="aegis_mfa_settings" method="post" class="aegis-mfa-settings<?= $amfaRootCls ?>" lang="<?= aegis_mfa_lang() ?>" autocomplete="off" novalidate>
 <input type="hidden" name="csrf_token" value="<?= $amfaEsc($var['csrf_token'] ?? '') ?>">
 <input type="hidden" name="amfa_csrf" value="<?= $amfaEsc($amfaCsrf) ?>">
 <input type="hidden" name="amfa_once" value="<?= $amfaEsc($amfaOnce) ?>">
@@ -590,14 +590,14 @@ if ($amfaTotpAdd !== null):
             <i class="fa fa-plus" aria-hidden="true"></i> <?= aegis_mfa_e('Add an authenticator app') ?>
           </button>
           <?php endif; ?>
-          <?php foreach (($u['passkeys'] ?? []) as $pk): ?>
+          <?php foreach (($u['passkeys'] ?? []) as $pk): $amfaPkName = aegis_mfa_passkey_name($pk); ?>
           <span class="amfa-pk-chip">
             <i class="fa fa-key" aria-hidden="true"></i>
-            <?= $amfaEsc($pk['label'] ?? 'Passkey') ?>
+            <?= $amfaEsc($amfaPkName) ?>
             <button type="submit" name="amfa_action" value="rename_passkey" class="amfa-pk-edit"
               title="<?= aegis_mfa_e('Rename') ?>" aria-label="<?= aegis_mfa_e('Rename') ?>"
               data-user="<?= $amfaEsc($u['name']) ?>" data-passkey-id="<?= $amfaEsc($pk['id'] ?? '') ?>"
-              data-amfa-confirm data-c-icon="fa-key" data-c-input="<?= $amfaEsc($pk['label'] ?? 'Passkey') ?>"
+              data-amfa-confirm data-c-icon="fa-key" data-c-input="<?= $amfaEsc($amfaPkName) ?>"
               data-c-title="<?= aegis_mfa_e('Name this passkey') ?>" data-c-ok="<?= aegis_mfa_e('Save') ?>"
               data-c-msg="<?= aegis_mfa_e('The name tells your passkeys apart on this page.') ?>">
               <i class="fa fa-pencil" aria-hidden="true"></i>
@@ -606,7 +606,7 @@ if ($amfaTotpAdd !== null):
               data-user="<?= $amfaEsc($u['name']) ?>" data-passkey-id="<?= $amfaEsc($pk['id'] ?? '') ?>"
               data-amfa-confirm data-c-danger data-c-icon="fa-trash"
               data-c-title="<?= aegis_mfa_e('Remove this passkey?') ?>" data-c-ok="<?= aegis_mfa_e('Remove') ?>"
-              data-c-msg="<?= aegis_mfa_e('{user} will no longer be able to sign in with "{passkey}".', ['user' => $u['name'], 'passkey' => $pk['label'] ?? 'Passkey']) ?>">
+              data-c-msg="<?= aegis_mfa_e('{user} will no longer be able to sign in with "{passkey}".', ['user' => $u['name'], 'passkey' => $amfaPkName]) ?>">
               <i class="fa fa-times" aria-hidden="true"></i>
             </button>
           </span>
@@ -813,12 +813,9 @@ if ($amfaTotpAdd !== null):
 
 <div class="amfa-footer-row">
   <div class="amfa-footer-links">
-    <a href="https://github.com/Lazaros-Chalkidis/unraid-aegis-mfa/issues" class="amfa-footer-link" target="_blank" rel="noopener"><?= aegis_mfa_e('Support') ?></a>
-    <span class="amfa-footer-sep" aria-hidden="true"></span>
-    <a href="https://github.com/Lazaros-Chalkidis/unraid-aegis-mfa/blob/main/GUIDE.md" class="amfa-footer-link" target="_blank" rel="noopener"><?= aegis_mfa_e('Guide') ?></a>
-    <span class="amfa-footer-sep" aria-hidden="true"></span>
-    <a href="https://forums.unraid.net/topic/201160-plugin-aegis-mfa-two-factor-authentication-for-the-unraid-webgui/" class="amfa-footer-link" target="_blank" rel="noopener"><?= aegis_mfa_e('Forum Thread') ?></a>
-    <span class="amfa-footer-sep" aria-hidden="true"></span>
+    <a href="https://github.com/Lazaros-Chalkidis/unraid-aegis-mfa/issues" class="amfa-footer-link" target="_blank" rel="noopener"><?= aegis_mfa_e('Support') ?></a><span class="amfa-footer-sep" aria-hidden="true"> </span>
+    <a href="https://github.com/Lazaros-Chalkidis/unraid-aegis-mfa/blob/main/GUIDE.md" class="amfa-footer-link" target="_blank" rel="noopener"><?= aegis_mfa_e('Guide') ?></a><span class="amfa-footer-sep" aria-hidden="true"> </span>
+    <a href="https://forums.unraid.net/topic/201160-plugin-aegis-mfa-two-factor-authentication-for-the-unraid-webgui/" class="amfa-footer-link" target="_blank" rel="noopener"><?= aegis_mfa_e('Forum Thread') ?></a><span class="amfa-footer-sep" aria-hidden="true"> </span>
     <a href="#" id="amfaCreditsLink" class="amfa-footer-link"><?= aegis_mfa_e('Credits') ?></a>
   </div>
   <span class="amfa-version-badge">v<?= $amfaEsc($amfaVer) ?></span>
@@ -828,7 +825,7 @@ if ($amfaTotpAdd !== null):
 
 </form>
 
-<div id="amfaConfirmModal" class="amfa-confirm-overlay<?= $amfaRootCls ?>">
+<div id="amfaConfirmModal" class="amfa-confirm-overlay<?= $amfaRootCls ?>" lang="<?= aegis_mfa_lang() ?>">
   <div class="amfa-confirm-box" role="dialog" aria-modal="true" aria-labelledby="amfaConfirmTitle">
     <div class="amfa-confirm-body">
       <div class="amfa-confirm-icon"><i class="fa fa-question" aria-hidden="true" id="amfaConfirmIconEl"></i></div>
@@ -836,7 +833,7 @@ if ($amfaTotpAdd !== null):
         <div class="amfa-confirm-title" id="amfaConfirmTitle"></div>
         <div class="amfa-confirm-msg" id="amfaConfirmMsg"></div>
         <input type="text" class="amfa-confirm-input" id="amfaConfirmInput" maxlength="60"
-               placeholder="Passkey" autocomplete="off" aria-labelledby="amfaConfirmTitle">
+               placeholder="<?= aegis_mfa_e('Passkey') ?>" autocomplete="off" aria-labelledby="amfaConfirmTitle">
       </div>
     </div>
     <div class="amfa-confirm-foot">
@@ -846,7 +843,7 @@ if ($amfaTotpAdd !== null):
   </div>
 </div>
 
-<div id="amfaCreditsModal" class="<?= trim($amfaRootCls) ?>" style="display:none;position:fixed;inset:0;z-index:9999;background:rgba(0,0,0,0.72);align-items:center;justify-content:center;">
+<div id="amfaCreditsModal" class="<?= trim($amfaRootCls) ?>" lang="<?= aegis_mfa_lang() ?>" style="display:none;position:fixed;inset:0;z-index:9999;background:rgba(0,0,0,0.72);align-items:center;justify-content:center;">
   <div class="amfa-credits-modal-box" role="dialog" aria-modal="true" aria-label="<?= aegis_mfa_e('Credits') ?>">
     <div class="amfa-credits-grid">
 

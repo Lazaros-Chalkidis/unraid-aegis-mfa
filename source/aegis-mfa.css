@@ -513,16 +513,15 @@
   flex-direction: column;
   align-items: center;
 
-  gap: 8px;
-  padding: 10px 0 6px;
+  gap: 5px;
+  padding: 7px 0 6px;
   font-size: 11px;
 }
 
 .amfa-footer-links {
-  display: inline-flex;
-  align-items: center;
-
-  gap: 0.7ch;
+  line-height: 20px;
+  text-align: center;
+  text-wrap: balance;
 }
 
 .amfa-footer-link,
@@ -531,6 +530,7 @@
   color: var(--amfa-blue);
   text-decoration: none !important;
   font-weight: 500;
+  white-space: nowrap;
   cursor: pointer;
   transition: color .2s;
   border: 0;
@@ -546,10 +546,8 @@
 .amfa-light .amfa-footer-link:focus-visible { color: #0d47a1; }
 
 .amfa-footer-sep {
-  display: inline-block;
-  width: 1px;
-  height: 10px;
-  background: var(--amfa-c-text-muted);
+  word-spacing: 0.7em;
+  background: linear-gradient(var(--amfa-c-text-muted), var(--amfa-c-text-muted)) center / 1px 10px no-repeat;
   opacity: 0.45;
 }
 
@@ -1115,6 +1113,7 @@
 .amfa-theme-azure .amfa-head-title,
 .amfa-theme-gray .amfa-head-title { color: var(--amfa-c-text); }
 .amfa-suite {
+  display: inline-block;
   font-size: 9px;
   font-weight: 400;
   letter-spacing: .2px;
@@ -1123,6 +1122,10 @@
   vertical-align: 1px;
   white-space: nowrap;
 }
+.amfa-suite:lang(zh),
+.amfa-credits-suite:lang(zh),
+.amfa-credits-contrib-what:lang(zh) { font-size: 11px; }
+.amfa-credits-role:lang(zh) { font-size: 11px !important; }
 
 .amfa-power-btn {
   display: inline-flex !important;
@@ -1212,6 +1215,7 @@
   grid-template-columns: repeat(4, 1fr);
   gap: 8px;
   margin-bottom: 14px;
+  container-type: inline-size;
 }
 @media (max-width: 640px) { .amfa-cards { grid-template-columns: repeat(2, 1fr); } }
 .amfa-cardx {
@@ -1224,6 +1228,15 @@
 .amfa-cardx b { font-size: 20px; font-weight: 600; color: var(--amfa-c-text); }
 .amfa-cardx b .amfa-frac { font-size: 13px; font-weight: 500; color: var(--amfa-c-text-muted); }
 .amfa-cardx b.amfa-warn { color: var(--amfa-t-accent); }
+@container (max-width: 296px) {
+  .amfa-cardx { padding: 10px; }
+  .amfa-cardx b { font-size: 18px; }
+}
+@container (max-width: 264px) {
+  .amfa-cardx { padding: 10px 8px; }
+  .amfa-cardx p { font-size: 10px; letter-spacing: 0; }
+  .amfa-cardx b { font-size: 16px; }
+}
 
 .amfa-user-row {
   display: flex;
@@ -1333,6 +1346,7 @@
   color: var(--amfa-t-accent);
 }
 .amfa-light .amfa-recovery-note code { background: rgba(0,0,0,.06); }
+.amfa-recovery-note code:not(:has(wbr)) { white-space: nowrap; }
 
 .amfa-lk {
   width: 100%;

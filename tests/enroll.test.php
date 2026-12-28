@@ -13,6 +13,8 @@ define('AEGIS_MFA_FLASH_DIR', $work . '/flash');
 define('AEGIS_MFA_STATE_DIR', $work . '/state');
 define('AEGIS_MFA_NOTIFY_BIN', $work . '/notify');
 define('AEGIS_MFA_SESSION_DIR', $work . '/sessions');
+define('AEGIS_MFA_DYNAMIX_CFG', $work . '/dynamix.cfg');
+define('AEGIS_MFA_DYNAMIX_DEFAULT', $work . '/default.cfg');
 @mkdir(AEGIS_MFA_SESSION_DIR, 0700, true);
 ini_set('session.save_path', AEGIS_MFA_SESSION_DIR);
 
@@ -836,6 +838,26 @@ touch(AEGIS_MFA_FLASH_DIR . '/secrets.json', 1000);
 clearstatcache();
 t('rename to the same name leaves the file alone', aegis_mfa_rename_passkey('onlypasskey', 'pk-a', 'Passkey') === true
     && filemtime(AEGIS_MFA_FLASH_DIR . '/secrets.json') === 1000);
+
+t('name rule: its own name stays', aegis_mfa_passkey_name(['label' => 'My phone']) === 'My phone');
+foreach ([['label' => 'Passkey'], ['id' => 'x'], ['label' => ['x']], ['label' => 5], 'x', null] as $pk) {
+    t('name rule: Passkey for ' . json_encode($pk), aegis_mfa_passkey_name($pk) === 'Passkey');
+}
+$words = [];
+foreach (glob(__DIR__ . '/../source/languages/*.js') as $f) {
+    $lang = basename($f, '.js');
+    file_put_contents(AEGIS_MFA_DYNAMIX_CFG, "[display]\nlocale=\"$lang\"\n");
+    $words[] = $word = aegis_mfa_messages(true)['Passkey'] ?? '';
+    t("name rule in $lang", $word !== '' && aegis_mfa_passkey_name(['label' => 'Passkey']) === $word
+        && aegis_mfa_passkey_name(['label' => 'My phone']) === 'My phone');
+    t("label rule in $lang: the word of the language is Passkey", aegis_mfa_passkey_label(" $word ") === 'Passkey');
+    t("rename in $lang to the name on the page leaves the file alone",
+        aegis_mfa_rename_passkey('onlypasskey', 'pk-a', $word) === true && filemtime(AEGIS_MFA_FLASH_DIR . '/secrets.json') === 1000);
+    clearstatcache();
+}
+t('some languages have their own word', count(array_unique($words)) > 1);
+unlink(AEGIS_MFA_DYNAMIX_CFG);
+aegis_mfa_messages(true);
 
 t('rename passkey', aegis_mfa_rename_passkey('onlypasskey', 'pk-a', 'My phone') === true);
 $sec = aegis_mfa_read_json(AEGIS_MFA_FLASH_DIR . '/secrets.json');

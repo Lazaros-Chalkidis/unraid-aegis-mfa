@@ -14,9 +14,10 @@ page, opens it too.
 ![The shield in the header bar and Aegis MFA Settings under User Utilities](mockups/01-where-it-lives.svg)
 
 The page, the code prompt, the setup wizard and the notifications are in the
-language chosen under Settings > Display Settings: German, Greek, Spanish,
-French, Italian or English. With any other language they are in English. This
-guide uses the English names.
+language chosen under Settings > Display Settings: Simplified and Traditional
+Chinese, French, German, Greek, Italian, Portuguese (Portugal and Brazil),
+Russian, Spanish, Swedish or English. With any other language they are in
+English. This guide uses the English names.
 
 ## The settings page
 
